@@ -39,3 +39,14 @@ jobs:
 
       - name: Test @vouch/core
         run: pnpm --filter @vouch/core test
+
+      - name: Test @vouch/cli
+        run: pnpm --filter @vouch/cli test
+
+      - name: Test browser extension
+        run: pnpm --filter @vouch/extension test
+
+      - name: CLI smoke test (clean environment, no App secrets)
+        run: |
+          env -i PATH="$PATH" node packages/cli/dist/cli.js --version
+          env -i PATH="$PATH" node packages/cli/dist/cli.js sbom packages/cli/test-fixtures -o "$RUNNER_TEMP/sbom.json"

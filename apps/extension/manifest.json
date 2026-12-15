@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Vouch - package trust and PR verdict",
+  "version": "0.1.0",
+  "description": "See whether an npm or PyPI package is real, new, maintained and free of known advisories, and what Vouch says about a GitHub pull request.",
+  "minimum_chrome_version": "110",
+  "background": { "service_worker": "src/background.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.npmjs.com/package/*",
+        "https://pypi.org/project/*",
+        "https://github.com/*/*/pull/*"
+      ],
+      "js": ["src/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "host_permissions": [
+    "https://registry.npmjs.org/*",
+    "https://pypi.org/pypi/*",
+    "https://api.osv.dev/*",
+    "https://api.github.com/*"
+  ],
+  "icons": { "192": "icon.png" }
+}

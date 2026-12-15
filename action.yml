@@ -1,0 +1,54 @@
+name: 'Vouch'
+description: 'Evidence gate for pull requests: hallucinated packages, committed secrets, known CVEs, CI misconfiguration. Runs on any runner; no App install needed.'
+author: 'Uddeshya'
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  base:
+    description: 'Git ref to diff against. Defaults to the pull request base branch.'
+    required: false
+    default: ''
+  format:
+    description: 'Report format: text, json or sarif.'
+    required: false
+    default: 'text'
+  fail-on:
+    description: 'blocking = fail when a proof-tier finding exists; never = report only.'
+    required: false
+    default: 'blocking'
+  sarif-file:
+    description: 'When set, also write a SARIF 2.1.0 report to this path (for upload-sarif).'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+    - name: Build Vouch CLI
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        corepack enable
+        pnpm install --frozen-lockfile --filter @vouch/cli...
+        pnpm --filter @vouch/types --filter @vouch/config --filter @vouch/core --filter @vouch/cli build
+    - name: Run Vouch
+      shell: bash
+      env:
+        VOUCH_BASE: ${{ inputs.base }}
+        VOUCH_FORMAT: ${{ inputs.format }}
+        VOUCH_FAIL_ON: ${{ inputs.fail-on }}
+        VOUCH_SARIF_FILE: ${{ inputs.sarif-file }}
+        VOUCH_PR_BASE: ${{ github.event.pull_request.base.sha }}
+      run: |
+        BASE="${VOUCH_BASE:-$VOUCH_PR_BASE}"
+        ARGS=(review --format "$VOUCH_FORMAT" --fail-on "$VOUCH_FAIL_ON")
+        if [ -n "$BASE" ]; then ARGS+=(--base "$BASE"); fi
+        if [ -n "$VOUCH_SARIF_FILE" ]; then
+          node "${{ github.action_path }}/packages/cli/dist/cli.js" review --format sarif --fail-on never ${BASE:+--base "$BASE"} > "$VOUCH_SARIF_FILE"
+        fi
+        node "${{ github.action_path }}/packages/cli/dist/cli.js" "${ARGS[@]}"

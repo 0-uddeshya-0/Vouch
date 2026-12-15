@@ -1,0 +1,12 @@
+{
+  "name": "@vouch/extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Vouch browser extension (Chrome/Edge, Manifest V3). No build step: load this folder unpacked.",
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "echo 'plain JS, nothing to typecheck'",
+    "build": "echo 'no build step'"
+  }
+}
