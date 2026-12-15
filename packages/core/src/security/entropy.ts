@@ -52,9 +52,9 @@ const ENV_VAR_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
 const PLACEHOLDER =
   /(example|placeholder|your[_-]|<your|xxxx+|redacted|changeme|dummy|sample|0{8,}|x{8,}|aaaa+)/i;
 
-/** Files whose high-entropy strings are structurally non-secret. */
+/** Files whose high-entropy strings are structurally non-secret (lockfiles, minified output, prose/markup, test fixtures). */
 const SKIP_FILE =
-  /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|poetry\.lock|Gemfile\.lock)$|\.(min\.(js|css)|map|snap|md|mdx|txt|rst|html?|svg|ifc)$/i;
+  /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|poetry\.lock|Gemfile\.lock)$|\.(min\.(js|css)|map|snap|md|mdx|txt|rst|html?|svg|ifc)$|(^|\/)(__tests__|tests?|fixtures?)\/|\.(test|spec)\.[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.py$/i;
 
 function looksLikeSecret(token: string): boolean {
   if (token.length < 20) {

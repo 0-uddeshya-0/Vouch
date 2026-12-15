@@ -69,6 +69,15 @@ describe('entropyScanner precision', () => {
     expect(added("const authHeader = { token: 'Zk9aQ2mX7pL4rT1nB8vC3wE6yH0jF5dS' };", 'src/a.ts')).toHaveLength(1);
   });
 
+  it('does NOT scan test and fixture files: a fake secret there is test data (Vouch#5 dogfood)', () => {
+    const line = 'const apiSecret = "h8Kd92ParserQ7zXmLp04vTnB31wYcEf5";';
+    expect(added(line, 'packages/core/src/__tests__/entropy-scanner.test.ts')).toHaveLength(0);
+    expect(added(line, 'src/auth.spec.ts')).toHaveLength(0);
+    expect(added(line, 'tests/test_auth.py')).toHaveLength(0);
+    expect(added(line, 'fixtures/config.ts')).toHaveLength(0);
+    expect(added(line, 'src/config.ts')).toHaveLength(1);
+  });
+
   it('ignores removed lines', () => {
     const patch = ['@@ -1,2 +1,1 @@', '-const apiKey = "h8Kd92ParserQ7zXmLp04vTnB31wYc";', ' ok'].join('\n');
     expect(entropyScanner.scan(patch, 'src/config.ts')).toHaveLength(0);
