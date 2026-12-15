@@ -306,8 +306,9 @@ export function extractTopLevelModule(modulePath: string): string {
 }
 
 export function isNodeBuiltin(packageName: string): boolean {
-  const base = packageName.startsWith('node:') ? packageName.slice(5) : packageName;
-  return NODE_BUILTINS.has(packageName) || NODE_BUILTINS.has(base);
+  // The node: scheme is reserved for core modules, including ones that only exist
+  // with the prefix (node:test, node:sqlite, node:sea) and newer than our list.
+  return packageName.startsWith('node:') || NODE_BUILTINS.has(packageName);
 }
 
 export function isPythonStandardLibrary(moduleName: string): boolean {

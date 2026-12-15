@@ -52,7 +52,9 @@ describe('analyzePullRequest', () => {
           patch: patch(
             "import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js';",
             "import { b } from './b';",
-            "import fs from 'node:fs';"
+            "import fs from 'node:fs';",
+            "import test from 'node:test';",
+            "import { DatabaseSync } from 'node:sqlite';"
           ),
         },
       ],
