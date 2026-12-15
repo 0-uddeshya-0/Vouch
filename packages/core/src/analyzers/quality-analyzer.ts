@@ -82,6 +82,11 @@ function buildFinding(
     return null;
   }
   return {
+    ruleId: title.startsWith('Unused')
+      ? 'deps.unused'
+      : title.startsWith('Redundant')
+        ? 'deps.redundant'
+        : 'deps.native-alternative',
     type: 'anti-pattern',
     severity,
     confidence: 1.0,

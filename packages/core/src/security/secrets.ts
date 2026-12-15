@@ -119,6 +119,7 @@ export function scanForSecrets(patch: string, filePath: string): FindingInput[] 
     for (const { label, regex, severity, confidence } of PATTERNS) {
       if (regex.test(content)) {
         findings.push({
+          ruleId: 'secret.format',
           type: 'security',
           severity,
           confidence,

@@ -56,6 +56,7 @@ function createAnalyzeImportCore(registry: RegistryClient, repoConfig: RepoConfi
       return null;
     }
     return {
+      ruleId: 'hallucination.npm',
       type: 'hallucination',
       severity: 'medium',
       confidence: npmConfidence(packageName, declared),
