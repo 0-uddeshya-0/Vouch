@@ -132,7 +132,7 @@ on their own.*
 | Reliability | Registry/OSV/LLM outages degrade, never fail the check run erroneously |
 | Security | See [SECURITY-ACCESS.md](SECURITY-ACCESS.md); auth fails closed, infra fails open |
 | Privacy | No repo cloning; only PR diffs read; only package *names* sent to third parties |
-| Testability | Core analysis pure + unit-tested (162 tests); container boot verified before deploy |
+| Testability | Core analysis pure + unit-tested (177 core tests; CLI and extension covered separately); container boot verified before deploy |
 
 ## 8. Success metrics
 

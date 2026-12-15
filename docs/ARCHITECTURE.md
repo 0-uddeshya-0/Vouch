@@ -55,6 +55,23 @@ Shared logic lives in packages:
   fast at boot with a readable list of missing variables instead of crashing
   mid-request.
 - **`@vouch/types`** — shared TypeScript types (webhook payloads, findings).
+- **`@vouch/cli`** — the `vouch` command (`review`, `scan`, `sbom`). Reads the diff with `git`, calls the
+  same engine, writes text/JSON/SARIF/CycloneDX. Imports `@vouch/core/engine`, an entry point that does
+  not load environment validation, Octokit or the database.
+- **`apps/extension`** — Manifest V3 browser extension; its signal logic (`src/lib.js`) is pure and
+  unit-tested with `node --test`.
+
+### One engine, several surfaces
+
+`analyzePullRequest({ files, repoPaths, config, registry })` in `packages/core/src/engine/` is the only
+place that turns a diff into findings: secrets, entropy, registry existence, quality, CI-config rules,
+lockfile drift and OSV. The worker supplies GitHub's file list and the repository tree; the CLI supplies
+`git diff`. Every finding carries a stable `ruleId`, and `vouch.json` can switch a rule off; the engine
+drops those findings before any surface sees them.
+
+LLM findings are produced outside the engine and normalised in `llm/findings-schema.ts`: confidence is
+capped below the proof threshold and `high`/`critical` severities are lowered, so the single blocking
+predicate (`gate/blocking.ts`) can never be satisfied by model output.
 
 ## The webhook path
 
