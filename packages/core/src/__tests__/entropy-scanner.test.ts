@@ -40,11 +40,42 @@ describe('entropyScanner precision', () => {
     expect(findings).toHaveLength(1);
     expect(findings[0].type).toBe('security');
     expect(findings[0].severity).toBe('low');
-    expect(findings[0].lineStart).toBe(3);
+    expect(findings[0].lineStart).toBe(2);
   });
 
   it('DOES flag a secret-named env assignment', () => {
     expect(added('DATABASE_PASSWORD=Zk9aQ2mX7pL4rT1nB8vC3wE6yH0jF5dS')).toHaveLength(1);
+  });
+
+  it('does NOT scan prose/markup files even with a secret-ish word (LogPose#2, portfolio#17)', () => {
+    const line = 'Set your API token to a1b2c3d4e5f6g7h8i9j0k1l2m3 before deploying';
+    expect(added(line, 'README.md')).toHaveLength(0);
+    expect(added(line, 'docs/ADMIN.md')).toHaveLength(0);
+    expect(added('<meta name="auth-token-hint" content="Zk9aQ2mX7pL4rT1nB8vC3wE6yH0jF5dS">', 'index.html')).toHaveLength(0);
+    expect(added("#685=IFCDOOR('2QMUB1TB99UQVW5ANiPWdh',$,'author-token',$);", 'model.ifc')).toHaveLength(0);
+  });
+
+  it('does NOT flag a long identifier that merely shares a line with a secret-ish word', () => {
+    expect(added('// the token bucket uses SomeVeryLongIdentifierName123456 internally')).toHaveLength(0);
+    expect(added('`GITHUB_CLIENT_SECRET` and `ALLOWED_DOMAINS_LIST_FOR_PORTFOLIO2026`')).toHaveLength(0);
+  });
+
+  it('does NOT flag an ENV_VAR_STYLE value assigned to a secret-ish name', () => {
+    expect(added('const secretName = ALLOWED_DOMAINS_FOR_PORTFOLIO_SITE2026;')).toHaveLength(0);
+  });
+
+  it('still flags quoted JSON-style and arrow assignments in source files', () => {
+    expect(added('  "apiToken": "Zk9aQ2mX7pL4rT1nB8vC3wE6yH0jF5dS",', 'config.json')).toHaveLength(1);
+    expect(added("const authHeader = { token: 'Zk9aQ2mX7pL4rT1nB8vC3wE6yH0jF5dS' };", 'src/a.ts')).toHaveLength(1);
+  });
+
+  it('does NOT scan test and fixture files: a fake secret there is test data (Vouch#5 dogfood)', () => {
+    const line = 'const apiSecret = "h8Kd92ParserQ7zXmLp04vTnB31wYcEf5";';
+    expect(added(line, 'packages/core/src/__tests__/entropy-scanner.test.ts')).toHaveLength(0);
+    expect(added(line, 'src/auth.spec.ts')).toHaveLength(0);
+    expect(added(line, 'tests/test_auth.py')).toHaveLength(0);
+    expect(added(line, 'fixtures/config.ts')).toHaveLength(0);
+    expect(added(line, 'src/config.ts')).toHaveLength(1);
   });
 
   it('ignores removed lines', () => {
@@ -78,8 +109,13 @@ describe('blocking consistency (low-severity findings never gate a merge)', () =
     expect(isBlockingFinding({ ...base, severity: 'critical' })).toBe(true);
   });
 
-  it('blocks on hallucinations regardless of severity', () => {
-    expect(isBlockingFinding({ ...base, type: 'hallucination', severity: 'medium' })).toBe(true);
+  it('blocks on a proven hallucination (confidence >= 0.9) but not on an unverified one', () => {
+    const hallucination = { ...base, type: 'hallucination', severity: 'medium' };
+    expect(isBlockingFinding({ ...hallucination, confidence: 0.95 })).toBe(true);
+    expect(isBlockingFinding({ ...hallucination, confidence: 0.9 })).toBe(true);
+    expect(isBlockingFinding({ ...hallucination, confidence: 0.85 })).toBe(false);
+    expect(isBlockingFinding({ ...hallucination, confidence: 0.5 })).toBe(false);
+    expect(isBlockingFinding(hallucination)).toBe(false);
   });
 
   it('never blocks on anti-pattern (quality) findings', () => {

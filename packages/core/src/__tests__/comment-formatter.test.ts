@@ -4,6 +4,8 @@ import {
   splitFindings,
   type FormattedFinding,
 } from '../github/comment-formatter';
+import { evaluateMaintainerGate } from '../gate/maintainer-gate';
+import { DEFAULT_REPO_CONFIG } from '../config/repo-config';
 
 const baseMeta = {
   analysisId: 'analysis-test-001',
@@ -101,6 +103,7 @@ describe('comment-formatter', () => {
       makeFinding({
         type: 'hallucination',
         severity: 'medium',
+        confidence: 0.95,
         title: 'npm package not found: fake-pkg',
         codeSnippet: 'fake-pkg',
       }),
@@ -109,6 +112,36 @@ describe('comment-formatter', () => {
     const presentation = buildCheckRunPresentation(findings, baseMeta);
     expect(presentation.conclusion).toBe('action_required');
     expect(presentation.title).toContain('hallucinated');
+  });
+
+  it('keeps an unverified hallucination (import hint, confidence < 0.9) advisory: neutral', () => {
+    const findings = [
+      makeFinding({
+        type: 'hallucination',
+        severity: 'medium',
+        confidence: 0.5,
+        title: 'PyPI project not found: recognition',
+        codeSnippet: 'import recognition',
+      }),
+    ];
+    expect(buildCheckRunPresentation(findings, baseMeta).conclusion).toBe('neutral');
+  });
+
+  it('never says "passed" when the gate has unmet advisory checks and there are no findings', () => {
+    const gate = evaluateMaintainerGate({
+      files: [{ filename: 'src/App.tsx' }],
+      prTitle: 'feat',
+      prBody: null,
+      authorAssociation: 'OWNER',
+      findings: [],
+      config: { ...DEFAULT_REPO_CONFIG },
+    });
+    expect(gate.verdict).toBe('advisory-fail');
+    const presentation = buildCheckRunPresentation([], { ...baseMeta, gate });
+    expect(presentation.conclusion).toBe('neutral');
+    expect(presentation.summary).not.toMatch(/passed \(/);
+    expect(presentation.summary).toContain('tests accompany code changes');
+    expect(presentation.title).toContain('advisory');
   });
 
   it('prioritizes security findings when truncating to 10 rows', () => {

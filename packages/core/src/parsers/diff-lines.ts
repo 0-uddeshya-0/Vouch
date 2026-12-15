@@ -107,3 +107,66 @@ export function extractAddedLinesFromPatch(patch: string): AddedLinesResult {
   const syntheticSource = syntheticLines.join('\n');
   return { syntheticSource, syntheticLineToNewFileLine };
 }
+
+/**
+ * New-file line number (1-based) of the first ADDED row that contains `key`
+ * as a quoted string, or null when no added row does. Counts context and
+ * added rows from each hunk's `+start`, so the result is the real file line
+ * (not the row index inside the patch text).
+ */
+export function newFileLineOfQuotedKey(patch: string, key: string): number | null {
+  let seenHunk = false;
+  let line = 0;
+  for (const row of patch.split(/\r?\n/)) {
+    if (row.startsWith('@@')) {
+      seenHunk = true;
+      line = parseNewHunkRange(row)?.newStart ?? 0;
+      continue;
+    }
+    if (!seenHunk || row.startsWith('\\') || row.startsWith('-')) {
+      continue;
+    }
+    if (row.startsWith('+') && (row.includes(`"${key}"`) || row.includes(`'${key}'`))) {
+      return line;
+    }
+    if (row.startsWith('+') || row.startsWith(' ')) {
+      line++;
+    }
+  }
+  return null;
+}
+
+/**
+ * Every ADDED row of a patch with its real new-file line number (context rows
+ * advance the counter, removed rows do not). Findings anchored to these numbers
+ * point at the actual file line instead of the row index inside the patch text.
+ * Patches without a hunk header (fixtures) are counted from line 1.
+ */
+export function addedLinesWithNumbers(patch: string): Array<{ text: string; line: number }> {
+  const out: Array<{ text: string; line: number }> = [];
+  let inHunk = false;
+  let line = 1;
+  for (const row of patch.split(/\r?\n/)) {
+    if (row.startsWith('@@')) {
+      inHunk = true;
+      line = parseNewHunkRange(row)?.newStart ?? 1;
+      continue;
+    }
+    if (row.startsWith('\\')) {
+      continue;
+    }
+    if (!inHunk && (row.startsWith('+++') || row.startsWith('---') || row.startsWith('diff ') || row.startsWith('index '))) {
+      continue;
+    }
+    if (row.startsWith('-')) {
+      continue;
+    }
+    if (row.startsWith('+')) {
+      out.push({ text: row.slice(1), line });
+      line++;
+    } else if (row.startsWith(' ')) {
+      line++;
+    }
+  }
+  return out;
+}

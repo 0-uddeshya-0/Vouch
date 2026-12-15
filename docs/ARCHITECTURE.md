@@ -93,8 +93,19 @@ never cloned**) and runs, in order:
   back-mapping), so pre-existing code is never re-flagged. Relative imports,
   tsconfig path aliases (`@/…`, `~/…`), and Node builtins are excluded.
 - **Registry verification.** Every imported or newly-declared package is looked
-  up on npm/PyPI. The client is tri-state: a **404 is proof** of a hallucinated
-  package; a network error or 5xx means *unknown* and produces no finding. A
+  up on npm/PyPI. The client is tri-state: a 404 is definitive, a network error
+  or 5xx means *unknown* and produces no finding. A 404 is then weighed by
+  *where the name came from*: a package **named in a manifest** (package.json,
+  requirements.txt, pyproject.toml) cannot be installed, so it is proof
+  (confidence 0.9+); an **import** of an unknown name is only a hint (0.5-0.7),
+  because it may be first-party, a workspace package or a renamed distribution.
+  Only proof can fail the gate (`gate/blocking.ts` is the single predicate used
+  by both the gate and the check run). Python modules that exist in the repo
+  tree (top-level packages, `src/` layouts, dirs with `__init__.py`) are
+  first-party and never looked up. URL imports (`https://cdn…`, `data:`) are
+  not package names. pyproject.toml is read with a table-aware walker, not a
+  `key =` regex, so `[tool.mypy]` keys and dependency-group names are never
+  mistaken for packages. A
   registry outage can never block PRs with false positives. Python import
   aliases (`cv2` → `opencv-python`, `yaml` → `pyyaml`, …) are mapped before
   lookup. Lookups are cached (Redis in production, in-memory in tests).

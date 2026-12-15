@@ -10,9 +10,12 @@
 
 import type { FindingInput } from '@vouch/types';
 import type { RepoConfig } from '../config/repo-config';
+import { isBlockingCandidate } from './blocking';
 
 export interface GateFileInput {
   filename: string;
+  /** Unified-diff patch when available; used to recognise generated files */
+  patch?: string;
 }
 
 export interface GateInput {
@@ -21,7 +24,7 @@ export interface GateInput {
   prBody: string | null | undefined;
   /** GitHub `author_association` (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, NONE, …) */
   authorAssociation: string;
-  findings: Pick<FindingInput, 'type' | 'severity'>[];
+  findings: Array<Pick<FindingInput, 'type' | 'severity'> & { confidence?: number | null }>;
   config: RepoConfig;
 }
 
@@ -62,8 +65,28 @@ export function isTestFile(filename: string): boolean {
   return TEST_FILE_PATTERNS.some((p) => p.test(filename));
 }
 
-function isSourceCodeFile(filename: string): boolean {
-  return CODE_EXTENSIONS.test(filename) && !isTestFile(filename);
+/**
+ * Paths whose contents are data, copy, tooling or build output rather than
+ * behaviour that needs a test: content/i18n/data folders, generated output,
+ * build scripts, config and declaration files.
+ */
+const NON_SOURCE_PATTERNS = [
+  /(^|\/)(i18n|locales?|content|data|fixtures|deliveries|generated|dist|build|scripts)\//i,
+  /(^|\/)translations?\.[jt]sx?$/i,
+  /\.(config|d)\.[jt]s$/i,
+];
+
+const GENERATED_MARKER = /do not edit (?:by hand|manually)|@generated|auto-?generated/i;
+
+function isSourceCodeFile(file: GateFileInput): boolean {
+  const { filename, patch } = file;
+  if (!CODE_EXTENSIONS.test(filename) || isTestFile(filename)) {
+    return false;
+  }
+  if (NON_SOURCE_PATTERNS.some((p) => p.test(filename))) {
+    return false;
+  }
+  return !(patch && GENERATED_MARKER.test(patch));
 }
 
 const ISSUE_REFERENCE = /(?:#\d+\b)|(?:github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/i;
@@ -85,27 +108,36 @@ export function evaluateMaintainerGate(input: GateInput): GateResult {
 
   const items: GateItem[] = [];
 
-  const hallucinations = input.findings.filter((f) => f.type === 'hallucination').length;
-  items.push(
-    hallucinations === 0
-      ? {
-          id: 'real-packages',
-          label: 'All packages exist on their registries',
-          status: 'pass',
-          detail: 'Every imported and declared package was verified against npm/PyPI.',
-        }
-      : {
-          id: 'real-packages',
-          label: 'All packages exist on their registries',
-          status: 'fail',
-          detail: `${hallucinations} package${hallucinations === 1 ? '' : 's'} could not be found on any registry — hallucinated or slopsquatting bait. Remove or replace before review.`,
-        }
-  );
+  const hallucinations = input.findings.filter((f) => f.type === 'hallucination');
+  const proven = hallucinations.filter(isBlockingCandidate).length;
+  const unverified = hallucinations.length - proven;
+  const plural = (n: number): string => (n === 1 ? '' : 's');
+  const REAL_PACKAGES_LABEL = 'All packages exist on their registries';
+  if (proven > 0) {
+    items.push({
+      id: 'real-packages',
+      label: REAL_PACKAGES_LABEL,
+      status: 'fail',
+      detail: `${proven} package${plural(proven)} named in a manifest could not be found on any registry — hallucinated or slopsquatting bait. Remove or replace before review.`,
+    });
+  } else if (unverified > 0) {
+    items.push({
+      id: 'real-packages',
+      label: REAL_PACKAGES_LABEL,
+      status: 'warn',
+      detail: `${unverified} import${plural(unverified)} could not be matched to a registry package. Unverified: it may be first-party, a workspace package or a renamed distribution — check before relying on it.`,
+    });
+  } else {
+    items.push({
+      id: 'real-packages',
+      label: REAL_PACKAGES_LABEL,
+      status: 'pass',
+      detail: 'Every imported and declared package was verified against npm/PyPI.',
+    });
+  }
 
   const security = input.findings.filter((f) => f.type === 'security');
-  const blockingSecurity = security.filter(
-    (f) => f.severity === 'critical' || f.severity === 'high'
-  ).length;
+  const blockingSecurity = security.filter(isBlockingCandidate).length;
   items.push(
     blockingSecurity === 0
       ? {
@@ -126,7 +158,7 @@ export function evaluateMaintainerGate(input: GateInput): GateResult {
   );
 
   if (config.requireTests) {
-    const sourceChanged = input.files.filter((f) => isSourceCodeFile(f.filename)).length;
+    const sourceChanged = input.files.filter(isSourceCodeFile).length;
     const testsTouched = input.files.filter((f) => isTestFile(f.filename)).length;
     if (sourceChanged === 0) {
       items.push({

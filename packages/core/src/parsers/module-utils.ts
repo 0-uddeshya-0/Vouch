@@ -265,6 +265,12 @@ export function extractPackageName(specifier: string): string {
   if (s.startsWith('.') || s.startsWith('/') || s.startsWith('#') || s.startsWith('~')) {
     return '';
   }
+  // Scheme-prefixed specifiers (https://cdn…, http:, data:, file:, npm:, jsr:) are
+  // URL or protocol imports, never registry names. `node:` is kept so the
+  // builtin filter can recognise it.
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s) && !s.startsWith('node:')) {
+    return '';
+  }
   if (s.startsWith('@')) {
     const slash = s.indexOf('/', 1);
     if (slash === 1) {

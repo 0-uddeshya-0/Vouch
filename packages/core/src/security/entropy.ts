@@ -1,4 +1,5 @@
 import type { FindingInput } from '@vouch/types';
+import { addedLinesWithNumbers } from '../parsers/diff-lines';
 
 /**
  * Entropy backstop for secrets the 12 format patterns miss (unknown token
@@ -7,9 +8,10 @@ import type { FindingInput } from '@vouch/types';
  * layer, so it only fires when ALL of the following hold:
  *
  *   1. the line is not a URL or a lockfile/minified artifact,
- *   2. a secret-context keyword is present on the line (key/token/secret/…),
- *   3. a high-entropy candidate token (mixed letters+digits, length >= 20) exists,
- *   4. the token is not an obvious placeholder.
+ *   2. the file is not prose/markup (md, html, svg, ifc, …),
+ *   3. a secret-ish name is ASSIGNED a value (name = / name: / name =>),
+ *   4. that value is a high-entropy token (mixed letters+digits, length >= 20),
+ *   5. the token is not a placeholder or an ENV_VAR_STYLE identifier.
  *
  * Requiring secret context is what kills the noise — a long random-looking URL
  * or hash in a diff (the 94-false-positive portfolio case) carries no such
@@ -29,25 +31,36 @@ function shannonEntropy(s: string): number {
   return h;
 }
 
-/** Secret-ish assignment/label context anywhere on the line. */
-const SECRET_CONTEXT =
-  /(secret|token|api[_-]?key|apikey|passwd|password|pwd|auth|credential|private[_-]?key|access[_-]?key|client[_-]?secret|bearer|signing[_-]?key|encryption[_-]?key)/i;
+/** Secret-ish names. A value only counts when it is ASSIGNED to one of these. */
+const SECRET_NAME =
+  '(?:secret|token|api[_-]?key|apikey|passwd|password|pwd|auth|credential|private[_-]?key|access[_-]?key|client[_-]?secret|bearer|signing[_-]?key|encryption[_-]?key)';
 
-/** Contiguous runs that could be an opaque credential. */
-const CANDIDATE_TOKEN = /[A-Za-z0-9+/_=-]{20,}/g;
+/**
+ * `<secret-ish name> [short filler] (: | = | =>) ["']? <opaque run>` - the value
+ * must follow the name through an assignment. Merely mentioning "token" on a
+ * line that also carries a long identifier (prose, env-var name lists, IDs)
+ * is not enough.
+ */
+const SECRET_ASSIGNMENT = new RegExp(
+  `${SECRET_NAME}[\\w"'\\-\\s]{0,24}?(?::|=>|=)\\s*["'\`]?([A-Za-z0-9+/_-]{20,})`,
+  'i'
+);
+
+/** ENV_VAR_STYLE names (ALLOWED_DOMAINS, GITHUB_CLIENT_SECRET) are identifiers, not credentials. */
+const ENV_VAR_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
 
 const PLACEHOLDER =
   /(example|placeholder|your[_-]|<your|xxxx+|redacted|changeme|dummy|sample|0{8,}|x{8,}|aaaa+)/i;
 
-/** Files whose high-entropy strings are structurally non-secret. */
+/** Files whose high-entropy strings are structurally non-secret (lockfiles, minified output, prose/markup, test fixtures). */
 const SKIP_FILE =
-  /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|poetry\.lock|Gemfile\.lock)$|\.(min\.(js|css)|map|snap)$/i;
+  /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Cargo\.lock|poetry\.lock|Gemfile\.lock)$|\.(min\.(js|css)|map|snap|md|mdx|txt|rst|html?|svg|ifc)$|(^|\/)(__tests__|tests?|fixtures?)\/|\.(test|spec)\.[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.py$/i;
 
 function looksLikeSecret(token: string): boolean {
   if (token.length < 20) {
     return false;
   }
-  if (PLACEHOLDER.test(token)) {
+  if (PLACEHOLDER.test(token) || ENV_VAR_NAME.test(token)) {
     return false;
   }
   // Real opaque credentials mix letters and digits; long identifiers and
@@ -67,23 +80,13 @@ export const entropyScanner = {
     }
 
     const out: FindingInput[] = [];
-    let line = 0;
-    for (const row of patch.split(/\r?\n/)) {
-      line++;
-      if (!row.startsWith('+') || row.startsWith('+++')) {
-        continue;
-      }
-      const content = row.slice(1);
+    for (const { text: content, line } of addedLinesWithNumbers(patch)) {
       // URLs are the dominant false-positive source (og:url meta tags, links).
       if (content.includes('://')) {
         continue;
       }
-      if (!SECRET_CONTEXT.test(content)) {
-        continue;
-      }
-
-      const candidate = content.match(CANDIDATE_TOKEN)?.find(looksLikeSecret);
-      if (!candidate) {
+      const candidate = content.match(SECRET_ASSIGNMENT)?.[1];
+      if (!candidate || !looksLikeSecret(candidate)) {
         continue;
       }
 

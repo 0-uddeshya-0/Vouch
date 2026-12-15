@@ -2,6 +2,7 @@
  * Pure Markdown formatters for GitHub PR comments and check-run summaries.
  */
 
+import { isBlockingCandidate } from '../gate/blocking';
 import type { GateResult } from '../gate/maintainer-gate';
 
 export const DEFAULT_DASHBOARD_URL = 'http://localhost:3002';
@@ -20,6 +21,7 @@ export interface FormattedFinding {
   lineStart: number;
   lineEnd?: number;
   codeSnippet?: string | null;
+  confidence?: number | null;
 }
 
 export interface CommentMeta {
@@ -72,19 +74,10 @@ export function classifyFinding(finding: FormattedFinding): FindingCategory {
 
 /**
  * A finding blocks the merge (sets the check run to action_required) only when
- * it is a hallucinated package or a high/critical security finding. Low/medium
- * security notes (e.g. the entropy backstop, medium CVEs) are surfaced but
- * advisory — this keeps the check-run conclusion consistent with the Maintainer
- * Gate's own security check, which also fails only on high/critical.
+ * it is proof: see gate/blocking.ts. The Maintainer Gate uses the same rule.
  */
 export function isBlockingFinding(finding: FormattedFinding): boolean {
-  if (finding.type === 'hallucination') {
-    return true;
-  }
-  if (finding.type === 'security') {
-    return HIGH_SEVERITIES.has(finding.severity.toLowerCase());
-  }
-  return false;
+  return isBlockingCandidate(finding);
 }
 
 export function hasBlockingFindings(findings: FormattedFinding[]): boolean {
@@ -316,6 +309,20 @@ export function buildCheckRunPresentation(
   }
 
   if (findings.length === 0) {
+    if (gate && gate.failedCount > 0) {
+      // Advisory audience (enforced failures returned above): say so honestly.
+      const unmet = gate.items.filter((i) => i.status === 'fail');
+      return {
+        title: `Vouch: no findings, ${unmet.length} advisory gate check${unmet.length === 1 ? '' : 's'} unmet`,
+        summary: `No security, hallucination, or dependency quality findings. Advisory for this author: ${unmet
+          .map((i) => i.label.toLowerCase())
+          .join('; ')} (${gate.passedCount}/${gate.items.length} evidence checks passed).`,
+        conclusion: 'neutral',
+        text: gate.items
+          .map((i) => `- [${i.status === 'pass' ? 'x' : ' '}] ${i.label} — ${i.detail}`)
+          .join('\n'),
+      };
+    }
     const gateNote =
       gate && gate.items.length > 0
         ? ` Evidence gate passed (${gate.passedCount}/${gate.items.length}).`

@@ -1,4 +1,5 @@
 import type { FindingInput } from '@vouch/types';
+import { addedLinesWithNumbers } from '../parsers/diff-lines';
 
 interface SecretPattern {
   label: string;
@@ -111,13 +112,7 @@ function looksLikePlaceholder(content: string): boolean {
  */
 export function scanForSecrets(patch: string, filePath: string): FindingInput[] {
   const findings: FindingInput[] = [];
-  let line = 0;
-  for (const row of patch.split(/\r?\n/)) {
-    line++;
-    if (!row.startsWith('+') || row.startsWith('+++')) {
-      continue;
-    }
-    const content = row.slice(1);
+  for (const { text: content, line } of addedLinesWithNumbers(patch)) {
     if (looksLikePlaceholder(content)) {
       continue;
     }

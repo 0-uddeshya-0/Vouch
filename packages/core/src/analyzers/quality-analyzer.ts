@@ -9,6 +9,7 @@ import {
   extractAddedNpmDependencies,
   isRegistryInstallableRange,
 } from '../parsers/manifest-fragments';
+import { newFileLineOfQuotedKey } from '../parsers/diff-lines';
 import { extractPackageName } from '../parsers/module-utils';
 import {
   DEPENDENCY_OVERLAP_GROUPS,
@@ -34,27 +35,38 @@ function normalizePkg(name: string): string {
   return extractPackageName(name.trim()).toLowerCase();
 }
 
+/**
+ * Dependency keys that a '-' row removes or rewrites. A version bump or a
+ * trailing-comma edit shows the same key as '-' and '+'; that is an edit of an
+ * existing dependency, not a newly added one.
+ */
+function removedDependencyKeys(patch: string): Set<string> {
+  const keys = new Set<string>();
+  for (const row of patch.split(/\r?\n/)) {
+    if (!row.startsWith('-') || row.startsWith('---')) {
+      continue;
+    }
+    const m = row.slice(1).match(/^\s*"((?:@[^"/]+\/)?[^"]+)"\s*:/);
+    if (m) {
+      keys.add(normalizePkg(m[1]));
+    }
+  }
+  return keys;
+}
+
 function parseAddedDependenciesFromPatch(patch: string): string[] {
   // Tolerates JSON fragments from edits to an existing package.json.
   // workspace:/file:/git deps are internal wiring, not slop candidates.
+  const rewritten = removedDependencyKeys(patch);
   return extractAddedNpmDependencies(patch)
     .filter((dep) => isRegistryInstallableRange(dep.versionRange))
+    .filter((dep) => !rewritten.has(normalizePkg(dep.name)))
     .map((dep) => dep.name);
 }
 
-function lineForDependencyInPatch(patch: string, dep: string): number {
-  let line = 0;
-  for (const row of patch.split(/\r?\n/)) {
-    line++;
-    if (!row.startsWith('+') || row.startsWith('+++')) {
-      continue;
-    }
-    const content = row.slice(1);
-    if (content.includes(`"${dep}"`) || content.includes(`'${dep}'`)) {
-      return line;
-    }
-  }
-  return 1;
+/** Real new-file line of the dependency, or null when the patch does not add it. */
+function lineForDependencyInPatch(patch: string, dep: string): number | null {
+  return newFileLineOfQuotedKey(patch, dep);
 }
 
 function buildFinding(
@@ -99,6 +111,9 @@ function checkNativeAlternatives(
       continue;
     }
     const line = lineForDependencyInPatch(patch, pkg);
+    if (line === null) {
+      continue; // imported but not declared in this diff: no manifest line to point at
+    }
     const finding = buildFinding(
       pkg,
       filePath,
@@ -139,6 +154,9 @@ function checkRedundancy(
       }
       alreadyFlagged.add(norm);
       const line = lineForDependencyInPatch(patch, pkg);
+      if (line === null) {
+        continue;
+      }
       const finding = buildFinding(
         pkg,
         filePath,
@@ -172,6 +190,9 @@ function checkUnusedDeclared(
       continue;
     }
     const line = lineForDependencyInPatch(patch, dep);
+    if (line === null) {
+      continue;
+    }
     const finding = buildFinding(
       dep,
       filePath,
@@ -215,7 +236,25 @@ export function analyzeDependencyQuality(input: QualityAnalyzerInput): FindingIn
   checkRedundancy(union, filePath, patch, findings, repoConfig);
   checkUnusedDeclared(declared, imported, filePath, patch, findings, repoConfig);
 
-  return findings;
+  return onePerPackage(findings);
+}
+
+/**
+ * A package that is unused makes "native alternative" advice moot, and one
+ * line per package is enough: keep the most actionable finding for each.
+ */
+function onePerPackage(findings: FindingInput[]): FindingInput[] {
+  const rank = (f: FindingInput): number =>
+    f.title.startsWith('Unused') ? 0 : f.title.startsWith('Redundant') ? 1 : 2;
+  const best = new Map<string, FindingInput>();
+  for (const f of findings) {
+    const key = (f.codeSnippet ?? f.title).toLowerCase();
+    const current = best.get(key);
+    if (!current || rank(f) < rank(current)) {
+      best.set(key, f);
+    }
+  }
+  return [...best.values()];
 }
 
 /**

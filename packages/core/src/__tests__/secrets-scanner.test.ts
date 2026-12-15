@@ -59,7 +59,7 @@ describe('scanForSecrets', () => {
   it('reports the correct line number', () => {
     const patch = patchWithAddedLine('const key = "AKIAIPADSP4PJ7HZ6Q2B";');
     const findings = scanForSecrets(patch, 'config.ts');
-    expect(findings[0].lineStart).toBe(5);
+    expect(findings[0].lineStart).toBe(2);
   });
 });
 
@@ -80,7 +80,16 @@ describe('extractPackageName specifier filtering', () => {
     ['@/lib/prisma', 'tsconfig path alias'],
     ['~/components/Button', 'tilde alias'],
     ['#internal/config', 'subpath import'],
+    ['https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js', 'CDN URL import'],
+    ['http://example.com/a.js', 'http URL import'],
+    ['data:text/javascript,export default 1', 'data URL'],
+    ['file:///abs/mod.js', 'file URL'],
+    ['npm:lodash', 'npm: protocol specifier'],
   ])('returns empty string for %s (%s)', (specifier) => {
     expect(extractPackageName(specifier)).toBe('');
+  });
+
+  it('keeps node: specifiers so the builtin filter can recognise them', () => {
+    expect(extractPackageName('node:fs')).toBe('node:fs');
   });
 });
