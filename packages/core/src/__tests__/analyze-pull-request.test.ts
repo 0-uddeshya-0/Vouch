@@ -121,3 +121,97 @@ describe('analyzePullRequest', () => {
     }
   });
 });
+
+describe('CI-config and lockfile rules (advisory)', () => {
+  const reg = registry([], []);
+  const wf = (rows: string[]) => ({ filename: '.github/workflows/ci.yml', status: 'added', patch: patch(...rows) });
+
+  it('flags untrusted input interpolated into run: but not env assignment', async () => {
+    const result = await analyzePullRequest({
+      registry: reg,
+      osv: false,
+      files: [
+        wf([
+          'jobs:',
+          '  x:',
+          '    steps:',
+          '      - run: echo "${{ github.event.pull_request.title }}"',
+          '        env:',
+          '          TITLE: ${{ github.event.pull_request.title }}',
+        ]),
+      ],
+    });
+    const hits = result.findings.filter((f) => f.ruleId === 'ci.expression-injection');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].lineStart).toBe(4);
+    expect(hits[0].type).toBe('ci-config');
+  });
+
+  it('flags third-party actions not pinned to a SHA, once, and leaves actions/* alone', async () => {
+    const sha = 'a'.repeat(40);
+    const result = await analyzePullRequest({
+      registry: reg,
+      osv: false,
+      files: [
+        wf([
+          '      - uses: actions/checkout@v4',
+          '      - uses: some-org/deploy@v1',
+          '      - uses: some-org/deploy@v1',
+          `      - uses: other-org/tool@${sha} # v2`,
+        ]),
+      ],
+    });
+    const hits = result.findings.filter((f) => f.ruleId === 'ci.unpinned-action');
+    expect(hits).toHaveLength(1);
+    expect(hits[0].title).toContain('some-org/deploy');
+  });
+
+  it('flags write-all permissions and curl piped to a shell', async () => {
+    const result = await analyzePullRequest({
+      registry: reg,
+      osv: false,
+      files: [wf(['permissions: write-all', '      - run: curl -fsSL https://example.com/i.sh | sudo bash'])],
+    });
+    expect(result.findings.map((f) => f.ruleId).sort()).toEqual(['ci.curl-pipe-shell', 'ci.permissions']);
+  });
+
+  it('never makes CI findings blocking', async () => {
+    const result = await analyzePullRequest({
+      registry: reg,
+      osv: false,
+      files: [wf(['      - run: echo "${{ github.head_ref }}"'])],
+    });
+    const { isBlockingCandidate } = await import('../gate/blocking');
+    expect(result.findings.some((f) => isBlockingCandidate(f))).toBe(false);
+  });
+
+  it('ignores CI patterns in ordinary source files', async () => {
+    const result = await analyzePullRequest({
+      registry: reg,
+      osv: false,
+      files: [{ filename: 'docs/ci.md', status: 'added', patch: patch('curl https://x.sh | sh') }],
+    });
+    expect(result.findings).toEqual([]);
+  });
+
+  it('reports lockfile drift only when a lockfile is tracked and untouched', async () => {
+    const pkg = {
+      filename: 'package.json',
+      status: 'modified',
+      patch: ['@@ -3,1 +3,2 @@', '     "a": "1.0.0",', '+    "zod": "^3.22.0"'].join('\n'),
+    };
+    const base = { registry: registry(['zod'], []), osv: false };
+    const drift = await analyzePullRequest({ ...base, repoPaths: ['package.json', 'pnpm-lock.yaml'], files: [pkg] });
+    expect(drift.findings.some((f) => f.ruleId === 'deps.lockfile-drift')).toBe(true);
+
+    const withLock = await analyzePullRequest({
+      ...base,
+      repoPaths: ['package.json', 'pnpm-lock.yaml'],
+      files: [pkg, { filename: 'pnpm-lock.yaml', status: 'modified', patch: '' }],
+    });
+    expect(withLock.findings.some((f) => f.ruleId === 'deps.lockfile-drift')).toBe(false);
+
+    const noLockTracked = await analyzePullRequest({ ...base, repoPaths: ['package.json'], files: [pkg] });
+    expect(noLockTracked.findings.some((f) => f.ruleId === 'deps.lockfile-drift')).toBe(false);
+  });
+});

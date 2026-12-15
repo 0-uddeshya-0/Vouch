@@ -1,3 +1,4 @@
+import { PROOF_CONFIDENCE } from '../gate/blocking';
 import { z } from 'zod';
 import type { FindingInput } from '@vouch/types';
 import type { LLMRawFinding } from './types';
@@ -66,11 +67,17 @@ export function parseLLMFindingsPayload(payload: unknown): LLMRawFinding[] {
   return parsed.data.findings;
 }
 
+/**
+ * Model output is a hint, never proof: confidence is capped below the proof tier
+ * and high/critical severities are lowered, so no LLM finding can satisfy the
+ * blocking predicate. "The LLM tier can never block a merge" is enforced here.
+ */
 export function toFindingInput(raw: LLMRawFinding): FindingInput {
   return {
+    ruleId: 'llm.review',
     type: raw.type,
-    severity: raw.severity,
-    confidence: raw.confidence,
+    severity: raw.severity === 'high' || raw.severity === 'critical' ? 'medium' : raw.severity,
+    confidence: Math.min(raw.confidence, PROOF_CONFIDENCE - 0.01),
     filePath: raw.filePath,
     lineStart: raw.lineStart,
     lineEnd: raw.lineEnd,

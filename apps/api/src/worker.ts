@@ -108,8 +108,8 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
     });
 
     const prFiles = files
-      .filter((f) => f.patch && f.status !== 'removed')
-      .map((f) => ({ filename: f.filename, patch: f.patch as string, status: f.status }));
+      .filter((f) => f.status !== 'removed')
+      .map((f) => ({ filename: f.filename, patch: f.patch ?? '', status: f.status }));
 
     // The repo tree (plus the PR file list) tells the engine which Python
     // modules are first-party, so they are never looked up on PyPI.
@@ -128,7 +128,7 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
     try {
       const llmRouter = createLlmRouter();
       const llmResult = await llmRouter.analyzeDiff({
-        files: prFiles.map((f) => ({ filename: f.filename, patch: f.patch })),
+        files: prFiles.filter((f) => f.patch).map((f) => ({ filename: f.filename, patch: f.patch })),
         deterministicFindings: allFindings,
       });
       allFindings.push(...llmResult.findings);

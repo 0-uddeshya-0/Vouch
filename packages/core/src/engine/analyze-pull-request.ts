@@ -11,6 +11,7 @@
 import type { FindingInput } from '@vouch/types';
 import { checkVulnerabilities, collectManifestPackages } from '../analyzers/osv-scanner';
 import { createNpmAnalyzer } from '../analyzers/npm';
+import { analyzeCiConfig } from '../analyzers/ci-config';
 import { createPypiAnalyzer } from '../analyzers/pypi';
 import {
   analyzeDeclaredDependencies,
@@ -25,6 +26,7 @@ import {
   isNodeBuiltin,
   isPythonStandardLibrary,
 } from '../parsers/dependency-parser';
+import { extractAddedNpmDependencies } from '../parsers/manifest-fragments';
 import { collectFirstPartyPythonModules } from '../parsers/first-party';
 import { parseAddedPyprojectDeps } from '../parsers/pyproject';
 import type { RegistryClient } from '../parsers/registry-client';
@@ -39,7 +41,7 @@ export interface EngineFile {
 }
 
 export interface AnalyzePullRequestInput {
-  /** Changed files that carry a patch (removed files excluded by the caller or ignored here) */
+  /** Every changed file. Files without a patch (huge lockfiles, binaries) still count as touched. */
   files: readonly EngineFile[];
   /** All paths of the repository tree, used to recognise first-party Python modules. Optional. */
   repoPaths?: readonly string[];
@@ -148,6 +150,45 @@ function analyzeDependencyQualityForPr(
   return findings;
 }
 
+const NPM_LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'npm-shrinkwrap.json'];
+
+/** package.json gained dependencies, the repo tracks a lockfile next to it, and the PR did not touch it. */
+function analyzeLockfileDrift(
+  files: readonly EngineFile[],
+  repoPaths: readonly string[]
+): FindingInput[] {
+  if (repoPaths.length === 0) {
+    return [];
+  }
+  const changed = new Set(files.map((f) => f.filename));
+  const out: FindingInput[] = [];
+  for (const file of files) {
+    if (!isPackageJsonPath(file.filename) || extractAddedNpmDependencies(file.patch).length === 0) {
+      continue;
+    }
+    const dir = file.filename.slice(0, file.filename.length - 'package.json'.length);
+    const tracked = NPM_LOCKFILES.map((l) => dir + l).filter((l) => repoPaths.includes(l));
+    // A monorepo may keep one lockfile at the root.
+    const rootTracked = tracked.length ? tracked : NPM_LOCKFILES.filter((l) => repoPaths.includes(l));
+    if (rootTracked.length === 0 || rootTracked.some((l) => changed.has(l))) {
+      continue;
+    }
+    out.push({
+      ruleId: 'deps.lockfile-drift',
+      type: 'anti-pattern',
+      severity: 'low',
+      confidence: 0.6,
+      filePath: file.filename,
+      lineStart: 1,
+      lineEnd: 1,
+      title: `Dependencies added without updating ${rootTracked[0]}`,
+      description:
+        'package.json gained dependencies but the lockfile is unchanged, so CI and other contributors may install different versions than you tested.',
+    });
+  }
+  return out;
+}
+
 export async function analyzePullRequest(
   input: AnalyzePullRequestInput
 ): Promise<AnalyzePullRequestResult> {
@@ -166,6 +207,7 @@ export async function analyzePullRequest(
   for (const { filename, patch } of files) {
     findings.push(...scanForSecrets(patch, filename));
     findings.push(...entropyScanner.scan(patch, filename));
+    findings.push(...analyzeCiConfig(patch, filename));
 
     if (isPackageJsonPath(filename)) {
       findings.push(...(await npm.analyzePackageJson(patch, filename)).findings);
@@ -199,6 +241,7 @@ export async function analyzePullRequest(
   const importedPackages = collectImportedPackages(files, firstParty);
   const quality = analyzeDependencyQualityForPr(files, importedPackages, config);
   findings.push(...quality);
+  findings.push(...analyzeLockfileDrift(input.files, input.repoPaths ?? []));
 
   let osvError: string | undefined;
   if (input.osv !== false && config.rules['vuln.osv'] !== 'off') {
