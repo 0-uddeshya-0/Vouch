@@ -125,6 +125,7 @@ function toAggregatedOsvFinding(
   const more = vulns.length > MAX_LISTED_ADVISORIES ? ` and ${vulns.length - MAX_LISTED_ADVISORIES} more` : '';
 
   return {
+    ruleId: 'vuln.osv',
     type: 'security',
     severity,
     confidence: 1.0,

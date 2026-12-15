@@ -12,6 +12,8 @@ export const repoConfigFileSchema = z.object({
   gate: z.enum(['external', 'all', 'off']).optional(),
   requireTests: z.boolean().optional(),
   requireLinkedIssue: z.boolean().optional(),
+  /** Per-rule switches, e.g. { "secret.entropy": "off" }. Unknown rule ids are ignored. */
+  rules: z.record(z.enum(['off'])).optional(),
 });
 
 export type RepoConfigFile = z.infer<typeof repoConfigFileSchema>;
@@ -23,6 +25,7 @@ export interface RepoConfig {
   gate: 'external' | 'all' | 'off';
   requireTests: boolean;
   requireLinkedIssue: boolean;
+  rules: Record<string, 'off'>;
 }
 
 export const DEFAULT_REPO_CONFIG: RepoConfig = {
@@ -38,6 +41,7 @@ export const DEFAULT_REPO_CONFIG: RepoConfig = {
   gate: 'external',
   requireTests: true,
   requireLinkedIssue: false,
+  rules: {},
 };
 
 const SEVERITY_RANK: Record<string, number> = {
@@ -61,6 +65,7 @@ export function resolveRepoConfig(file: RepoConfigFile | undefined): RepoConfig 
     gate: file.gate ?? DEFAULT_REPO_CONFIG.gate,
     requireTests: file.requireTests ?? DEFAULT_REPO_CONFIG.requireTests,
     requireLinkedIssue: file.requireLinkedIssue ?? DEFAULT_REPO_CONFIG.requireLinkedIssue,
+    rules: file.rules ?? {},
   };
 }
 

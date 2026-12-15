@@ -8,13 +8,14 @@
 [![Install the App](https://img.shields.io/badge/GitHub%20App-install%20vouch--review-34d399?style=flat-square&logo=github)](https://github.com/apps/vouch-review)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Tests](https://img.shields.io/badge/tests-162%20passing-success?style=flat-square)](packages/core/src/__tests__)
+[![Tests](https://img.shields.io/badge/tests-192%20passing-success?style=flat-square)](packages/core/src/__tests__)
 [![Runs free](https://img.shields.io/badge/infra%20cost-%240%2Fmonth-22c55e?style=flat-square)](docs/DEPLOYMENT.md)
 
 **[Install on your repo](https://github.com/apps/vouch-review)** ·
 **[See a live analysis](https://github.com/0-uddeshya-0/Vouch/pull/3)** ·
 [90-second local demo](#-try-it-in-90-seconds) ·
 [Deploy your own (free)](#-deploy-your-own-free) ·
+[Docs](docs/README.md) ·
 [Architecture](docs/ARCHITECTURE.md)
 
 </div>
@@ -39,10 +40,11 @@ block a merge.
 | | Check | Evidence |
 |---|---|---|
 | 🛡️ | **Maintainer Gate** | per-PR verdict: packages real, tests present, issue linked, no secrets — strict for external contributors, advisory for your team |
-| 👻 | **Hallucinated / slopsquatted packages** | live npm & PyPI lookup — a definitive 404 |
+| 👻 | **Hallucinated / slopsquatted packages** | live npm & PyPI lookup — a package *declared* in a manifest with a definitive 404 is proof; an unknown *import* is only a hint |
 | 🔑 | **Committed secrets** | 12 credential formats + entropy, with placeholder filtering |
 | 🚨 | **Known CVEs** | [OSV](https://osv.dev) advisory IDs, aggregated per package |
 | 🧹 | **Dependency slop** | redundant clients, native replacements, declared-but-unused |
+| 🧱 | **CI & supply-chain config** | workflow script injection, unpinned third-party actions, `write-all` tokens, `curl \| sh`, lockfile drift — advisory, never blocking |
 | 🧠 | **Logic flaws** *(opt-in)* | local Ollama (free) or Anthropic Haiku→Sonnet |
 
 ## What it looks like
@@ -62,6 +64,21 @@ green check. Findings flow into a triage dashboard with one-click dismissal:
 <div align="center">
 <img src="docs/assets/dashboard-findings.png" alt="Vouch dashboard with severity stats and findings table" width="760" />
 </div>
+
+## 🧰 Use it anywhere
+
+One engine, four surfaces — a rule fix lands in all of them.
+
+| Surface | For | Docs |
+|---|---|---|
+| **GitHub App** | public/private GitHub repos, zero setup | [install](docs/getting-started/github-app.md) |
+| **CLI** (`vouch review / scan / sbom`) | any CI (Azure DevOps, GitLab, Jenkins), your laptop; SARIF + CycloneDX output | [CLI](docs/getting-started/cli.md) |
+| **GitHub Action** | workflows, SARIF to code scanning | [Action](docs/integrations/github-action.md) |
+| **Browser extension** | trust card on npm/PyPI pages, Vouch verdict on PR pages | [extension](docs/integrations/browser-extension.md) |
+
+Vouch complements, not replaces, [Dependency-Track](docs/integrations/dependency-track.md) (continuous
+component monitoring) and [SonarQube](docs/integrations/sonarqube.md) (code quality gates). What is and is
+not built yet: [roadmap and limits](docs/ROADMAP.md).
 
 ## 🚀 Try it in 90 seconds
 
@@ -133,9 +150,11 @@ flowchart LR
 The webhook verifies and enqueues in milliseconds; the worker analyzes only the
 PR diff (repos are **never cloned**), checks every import and manifest entry
 against live registries, scans for secrets, batch-queries OSV, and posts a
-check run + a single self-updating comment. Registry outages can't produce
-false positives (404 is proof; a network error is "unknown") and LLM failures
-can't block a merge. Full detail: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+check run + a single self-updating comment. Findings carry an evidence tier:
+only *proof* (a declared package the registry has never heard of, a high/critical
+secret or CVE) can block; hints and advisories never do. A registry outage is
+"unknown", not "missing", and LLM output is capped below the proof tier so it
+can't block a merge. How it decides: **[docs/concepts](docs/concepts/how-vouch-decides.md)**. Full detail: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ## ⚙️ Configuration
 
@@ -152,7 +171,8 @@ cached, invalid config falls back to defaults):
   "requireLinkedIssue": false,
   "ignoreScopes": ["@mycompany"],
   "ignoreDependencies": ["legacy-logger"],
-  "slopThreshold": 0.5
+  "slopThreshold": 0.5,
+  "rules": { "secret.entropy": "off" }
 }
 ```
 
@@ -162,7 +182,7 @@ strict for outside contributors, advisory for owners/members), `"all"`, or
 and "tests accompany code" are enforced by default; `requireLinkedIssue` is
 opt-in, since many repos have no issue culture. Low-severity notes (the
 high-entropy secret backstop, medium CVEs) are always advisory and never block
-a merge.
+a merge. Rule ids and every option: **[docs/reference](docs/reference/configuration.md)**.
 
 **Key environment variables** — see [`.env.example`](.env.example) for all:
 
@@ -183,21 +203,24 @@ docker compose -f infra/docker/docker-compose.dev.yml up -d db redis
 npx prisma migrate dev
 pnpm dev                          # API + worker + dashboard
 
-pnpm --filter @vouch/core test    # 162 tests
+pnpm test                         # core 177 · cli 6 · extension 9
 pnpm build && pnpm typecheck
 ```
 
 ```
 apps/api          Fastify webhooks + BullMQ worker (+ all-in-one & demo entries)
 apps/dashboard    Next.js 14 triage UI
-packages/core     Analyzers, registry clients, OSV, LLM router, formatters
+packages/core     Analysis engine, analyzers, registry clients, OSV, LLM router, formatters
+packages/cli      `vouch` command: review a diff, scan, SBOM, SARIF
+apps/extension    Browser extension (MV3, no build step)
+action.yml        Composite GitHub Action wrapping the CLI
 packages/config   Zod-validated env (fail fast at boot)
 packages/types    Shared types
 prisma/           Schema + migrations
 render.yaml       Free one-service backend blueprint
 ```
 
-**Documentation suite:**
+**Documentation:** [docs index](docs/README.md) ·
 [PRD](docs/PRD.md) ·
 [Technical Architecture](docs/ARCHITECTURE.md) ·
 [Security & Access](docs/SECURITY-ACCESS.md) ·

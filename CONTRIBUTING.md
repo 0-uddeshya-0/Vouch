@@ -114,6 +114,16 @@ refactor: simplify LLM router logic
 - Prettier for formatting
 - Run `pnpm lint` before committing
 
+### Adding or changing a rule
+
+1. Put the logic in `packages/core` (an analyzer under `analyzers/` or `security/`) and return findings
+   with a stable `ruleId` (`area.name`) and an honest `confidence`. Only a *proof* (confidence 0.9 or
+   above, or `security` with `high`/`critical`) can block; if you are guessing, stay below that.
+2. Call it from `engine/analyze-pull-request.ts` so the GitHub App, CLI and Action all get it.
+3. Add tests with a realistic diff, including a case that must produce **no** finding. False positives
+   are bugs: a rule that cannot show its evidence on one line should be advisory.
+4. Document the rule id in `docs/reference/rules.md`.
+
 ## Testing
 
 ### Test Requirements

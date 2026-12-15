@@ -159,3 +159,24 @@ describe('LLMRouter', () => {
     expect(result.tier1Calls).toBe(0);
   });
 });
+
+describe('LLM findings can never block', () => {
+  it('caps confidence below the proof tier and lowers high severity', async () => {
+    const { toFindingInput } = await import('../llm/findings-schema');
+    const { isBlockingCandidate } = await import('../gate/blocking');
+    for (const type of ['security', 'hallucination']) {
+      const f = toFindingInput({
+        type,
+        severity: 'critical',
+        confidence: 0.99,
+        filePath: 'a.ts',
+        lineStart: 1,
+        lineEnd: 1,
+        title: 't',
+        description: 'd',
+      } as Parameters<typeof toFindingInput>[0]);
+      expect(f.ruleId).toBe('llm.review');
+      expect(isBlockingCandidate(f)).toBe(false);
+    }
+  });
+});

@@ -89,6 +89,7 @@ function createAnalyzePyModule(registry: RegistryClient) {
       return null;
     }
     return {
+      ruleId: 'hallucination.pypi',
       type: 'hallucination',
       severity: 'medium',
       confidence: declared ? CONFIDENCE_DECLARED : CONFIDENCE_IMPORTED,

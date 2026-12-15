@@ -3,6 +3,8 @@
  */
 
 export interface FindingInput {
+  /** Stable rule identifier, e.g. "hallucination.npm". Basis for per-rule config, suppression and SARIF. */
+  ruleId?: string;
   type: string;
   severity: string;
   confidence: number;

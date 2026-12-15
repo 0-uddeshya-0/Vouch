@@ -91,6 +91,7 @@ export const entropyScanner = {
       }
 
       out.push({
+        ruleId: 'secret.entropy',
         type: 'security',
         severity: 'low',
         confidence: 0.5,

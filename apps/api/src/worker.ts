@@ -8,31 +8,15 @@ import { Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import {
   LLMRouter,
-  createPypiAnalyzer,
   RegistryClient,
-  scanForSecrets,
-  entropyScanner,
+  analyzePullRequest,
   formatPRComment,
   CheckRunManager,
-  extractTypeScriptImports,
-  extractPythonImports,
-  extractPackageName,
-  extractTopLevelModule,
-  isNodeBuiltin,
-  isPythonStandardLibrary,
   getInstallationOctokit,
   auditLogger,
-  analyzeDependencyQuality,
-  analyzeDeclaredDependencies,
-  createNpmAnalyzer,
   fetchRepoConfig,
-  collectManifestPackages,
-  checkVulnerabilities,
   evaluateMaintainerGate,
-  collectFirstPartyPythonModules,
-  parseAddedPyprojectDeps,
   VOUCH_COMMENT_MARKER,
-  type RepoConfig,
 } from '@vouch/core';
 import { getPrisma } from './plugins';
 import type { FindingInput } from '@vouch/types';
@@ -52,17 +36,10 @@ interface AnalysisJob {
   authorAssociation?: string;
 }
 
-interface PrFileInput {
-  filename: string;
-  patch: string;
-  status: string;
-}
-
 // BullMQ requires maxRetriesPerRequest: null on worker connections.
 const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const registryCache = new RedisRegistryCacheAdapter(redis);
 const registryClient = new RegistryClient({ cache: registryCache });
-const pypiAnalyzer = createPypiAnalyzer(registryClient);
 
 function createLlmRouter(): LLMRouter {
   return new LLMRouter({
@@ -85,119 +62,6 @@ function resolveModelLabel(mode: string, tier1: number, tier2: number): string {
     return `Ollama (${env.OLLAMA_MODEL})`;
   }
   return tier2 > 0 ? env.ANTHROPIC_SONNET_MODEL : env.ANTHROPIC_HAIKU_MODEL;
-}
-
-function isPackageJsonPath(filename: string): boolean {
-  return filename === 'package.json' || filename.endsWith('/package.json');
-}
-
-function isRequirementsTxtPath(filename: string): boolean {
-  return filename === 'requirements.txt' || filename.endsWith('/requirements.txt');
-}
-
-function isPyprojectTomlPath(filename: string): boolean {
-  return filename === 'pyproject.toml' || filename.endsWith('/pyproject.toml');
-}
-
-/**
- * Collect top-level package/module names imported across all PR source files.
- */
-function collectImportedPackages(files: PrFileInput[], firstParty: ReadonlySet<string>): string[] {
-  const packages = new Set<string>();
-
-  for (const file of files) {
-    if (file.status === 'removed' || !file.patch) {
-      continue;
-    }
-
-    if (
-      file.filename.endsWith('.ts') ||
-      file.filename.endsWith('.tsx') ||
-      file.filename.endsWith('.js') ||
-      file.filename.endsWith('.jsx')
-    ) {
-      const imports = extractTypeScriptImports(file.patch, file.filename);
-      for (const imp of imports) {
-        const packageName = extractPackageName(imp.source);
-        if (packageName && !isNodeBuiltin(packageName)) {
-          packages.add(packageName);
-        }
-      }
-    } else if (file.filename.endsWith('.py')) {
-      const imports = extractPythonImports(file.patch);
-      for (const imp of imports) {
-        const moduleName = extractTopLevelModule(imp.module);
-        if (moduleName && !isPythonStandardLibrary(moduleName) && !firstParty.has(moduleName)) {
-          packages.add(moduleName);
-        }
-      }
-    }
-  }
-
-  return [...packages];
-}
-
-function parseAddedRequirementsDeps(patch: string): string[] {
-  const names: string[] = [];
-  for (const row of patch.split(/\r?\n/)) {
-    if (!row.startsWith('+') || row.startsWith('+++')) {
-      continue;
-    }
-    const t = row.slice(1).trim();
-    if (!t || t.startsWith('#')) {
-      continue;
-    }
-    const base = t.split(/[ \t[<>=!]/)[0];
-    if (base) {
-      names.push(base);
-    }
-  }
-  return names;
-}
-
-/**
- * Run dependency quality (slop) analysis on manifest files using PR-wide import context.
- */
-function analyzeDependencyQualityForPr(
-  files: PrFileInput[],
-  importedPackages: readonly string[],
-  repoConfig: RepoConfig
-): FindingInput[] {
-  const findings: FindingInput[] = [];
-
-  const packageJsonFile = files.find((f) => isPackageJsonPath(f.filename) && f.patch);
-  if (packageJsonFile) {
-    findings.push(
-      ...analyzeDependencyQuality({
-        packageJsonPatch: packageJsonFile.patch,
-        filePath: packageJsonFile.filename,
-        importedPackages,
-        repoConfig,
-      })
-    );
-  }
-
-  const requirementsFile = files.find((f) => isRequirementsTxtPath(f.filename) && f.patch);
-  if (requirementsFile) {
-    const deps = parseAddedRequirementsDeps(requirementsFile.patch);
-    if (deps.length > 0) {
-      findings.push(
-        ...analyzeDeclaredDependencies(deps, importedPackages, requirementsFile.filename, repoConfig)
-      );
-    }
-  }
-
-  const pyprojectFile = files.find((f) => isPyprojectTomlPath(f.filename) && f.patch);
-  if (pyprojectFile) {
-    const deps = parseAddedPyprojectDeps(pyprojectFile.patch).map((d) => d.name);
-    if (deps.length > 0) {
-      findings.push(
-        ...analyzeDeclaredDependencies(deps, importedPackages, pyprojectFile.filename, repoConfig)
-      );
-    }
-  }
-
-  return findings;
 }
 
 const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
@@ -228,7 +92,6 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
   try {
     const octokit = await getInstallationOctokit(installationId);
     const repoConfig = await fetchRepoConfig(octokit, owner, repo, defaultBranch);
-    const npmAnalyzer = createNpmAnalyzer(registryClient, repoConfig);
     const checkRunManager = new CheckRunManager(octokit);
 
     const checkRun = await checkRunManager.createCheckRun({
@@ -244,45 +107,28 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
       pull_number: prNumber,
     });
 
-    const prFiles: PrFileInput[] = files
-      .filter((f) => f.patch && f.status !== 'removed')
-      .map((f) => ({
-        filename: f.filename,
-        patch: f.patch as string,
-        status: f.status,
-      }));
+    const prFiles = files
+      .filter((f) => f.status !== 'removed')
+      .map((f) => ({ filename: f.filename, patch: f.patch ?? '', status: f.status }));
 
-    // Modules that live in this repo (recognition/, src/pkg/, tests/…) are
-    // first-party: never look them up on PyPI. Repo tree at the PR head, plus
-    // the PR's own file list as a fallback when the tree call fails.
-    const firstParty = collectFirstPartyPythonModules([
-      ...(await listRepoPaths(octokit, owner, repo, commitSha)),
-      ...files.map((f) => f.filename),
-    ]);
-
-    const allFindings: FindingInput[] = [];
-
-    for (const file of prFiles) {
-      const findings = await analyzeFile(file.filename, file.patch, file.status, npmAnalyzer, firstParty);
-      allFindings.push(...findings);
+    // The repo tree (plus the PR file list) tells the engine which Python
+    // modules are first-party, so they are never looked up on PyPI.
+    const analysis = await analyzePullRequest({
+      files: prFiles,
+      repoPaths: await listRepoPaths(octokit, owner, repo, commitSha),
+      config: repoConfig,
+      registry: registryClient,
+    });
+    if (analysis.osvError) {
+      console.error('[Worker] OSV scan failed, continuing:', analysis.osvError);
     }
-
-    const importedPackages = collectImportedPackages(prFiles, firstParty);
-    const qualityFindings = analyzeDependencyQualityForPr(prFiles, importedPackages, repoConfig);
-    allFindings.push(...qualityFindings);
-
-    try {
-      const manifestPackages = collectManifestPackages(prFiles);
-      const osvFindings = await checkVulnerabilities(manifestPackages);
-      allFindings.push(...osvFindings);
-    } catch (osvError) {
-      console.error('[Worker] OSV scan failed, continuing:', osvError);
-    }
+    const allFindings: FindingInput[] = [...analysis.findings];
+    const { importedPackages } = analysis;
 
     try {
       const llmRouter = createLlmRouter();
       const llmResult = await llmRouter.analyzeDiff({
-        files: prFiles.map((f) => ({ filename: f.filename, patch: f.patch })),
+        files: prFiles.filter((f) => f.patch).map((f) => ({ filename: f.filename, patch: f.patch })),
         deterministicFindings: allFindings,
       });
       allFindings.push(...llmResult.findings);
@@ -377,7 +223,7 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
       analysisId,
       installationId,
       findingsCount: allFindings.length,
-      qualityFindingsCount: qualityFindings.length,
+      qualityFindingsCount: analysis.qualityFindingsCount,
       importedPackagesCount: importedPackages.length,
       llmTier1Calls,
       llmTier2Calls,
@@ -480,68 +326,6 @@ async function listRepoPaths(
     console.error('[Worker] repo tree unavailable, using the PR file list only:', error);
     return [];
   }
-}
-
-async function analyzeFile(
-  filename: string,
-  patch: string,
-  _status: string,
-  npmAnalyzer: ReturnType<typeof createNpmAnalyzer>,
-  firstParty: ReadonlySet<string>
-): Promise<FindingInput[]> {
-  const findings: FindingInput[] = [];
-
-  const secretFindings = scanForSecrets(patch, filename);
-  findings.push(...secretFindings);
-
-  const entropyFindings = entropyScanner.scan(patch, filename);
-  findings.push(...entropyFindings);
-
-  if (isPackageJsonPath(filename)) {
-    const result = await npmAnalyzer.analyzePackageJson(patch, filename);
-    findings.push(...result.findings);
-  } else if (isRequirementsTxtPath(filename)) {
-    const result = await pypiAnalyzer.analyzeRequirementsTxt(patch, filename);
-    findings.push(...result.findings);
-  } else if (isPyprojectTomlPath(filename)) {
-    const result = await pypiAnalyzer.analyzePyprojectToml(patch, filename);
-    findings.push(...result.findings);
-  } else if (filename.endsWith('.ts') || filename.endsWith('.tsx') ||
-             filename.endsWith('.js') || filename.endsWith('.jsx')) {
-    const imports = extractTypeScriptImports(patch, filename);
-    for (const imp of imports) {
-      const packageName = extractPackageName(imp.source);
-      if (packageName && !isNodeBuiltin(packageName)) {
-        const finding = await npmAnalyzer.analyzeImportStatement(
-          packageName,
-          filename,
-          imp.line,
-          imp.source
-        );
-        if (finding) {
-          findings.push(finding);
-        }
-      }
-    }
-  } else if (filename.endsWith('.py')) {
-    const imports = extractPythonImports(patch);
-    for (const imp of imports) {
-      const moduleName = extractTopLevelModule(imp.module);
-      if (moduleName && !isPythonStandardLibrary(moduleName) && !firstParty.has(moduleName)) {
-        const finding = await pypiAnalyzer.analyzeImportStatement(
-          moduleName,
-          filename,
-          imp.line,
-          imp.name
-        );
-        if (finding) {
-          findings.push(finding);
-        }
-      }
-    }
-  }
-
-  return findings;
 }
 
 worker.on('completed', (job) => {

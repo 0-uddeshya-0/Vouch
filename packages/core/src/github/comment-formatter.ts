@@ -63,7 +63,7 @@ export function buildFindingDetailUrl(
 }
 
 export function classifyFinding(finding: FormattedFinding): FindingCategory {
-  if (finding.type === 'anti-pattern') {
+  if (finding.type === 'anti-pattern' || finding.type === 'ci-config') {
     return 'quality';
   }
   if (SECURITY_TYPES.has(finding.type) || HIGH_SEVERITIES.has(finding.severity.toLowerCase())) {
