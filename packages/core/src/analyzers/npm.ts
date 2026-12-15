@@ -9,6 +9,7 @@ import {
   isRegistryInstallableRange,
 } from '../parsers/manifest-fragments';
 import { RegistryClient, defaultRegistryClient } from '../parsers/registry-client';
+import { newFileLineOfQuotedKey } from '../parsers/diff-lines';
 import { extractPackageName } from '../parsers/module-utils';
 
 export type NpmAnalyzer = {
@@ -21,12 +22,26 @@ export type NpmAnalyzer = {
   ): Promise<FindingInput | null>;
 };
 
+/**
+ * A package NAMED in package.json that the registry 404s cannot be installed:
+ * proof (unless scoped, where a private registry may serve it). An IMPORT of an
+ * unknown name is only a hint: it can be a workspace package or a path alias.
+ */
+function npmConfidence(packageName: string, declared: boolean): number {
+  const scoped = packageName.startsWith('@');
+  if (declared) {
+    return scoped ? 0.7 : 0.95;
+  }
+  return scoped ? 0.6 : 0.7;
+}
+
 function createAnalyzeImportCore(registry: RegistryClient, repoConfig: RepoConfig) {
   return async function analyzeImportCore(
     packageName: string,
     filePath: string,
     line: number,
-    raw: string
+    raw: string,
+    declared: boolean
   ): Promise<FindingInput | null> {
     if (shouldIgnorePackage(packageName, repoConfig)) {
       return null;
@@ -43,7 +58,7 @@ function createAnalyzeImportCore(registry: RegistryClient, repoConfig: RepoConfi
     return {
       type: 'hallucination',
       severity: 'medium',
-      confidence: 0.85,
+      confidence: npmConfidence(packageName, declared),
       filePath,
       lineStart: line,
       lineEnd: line,
@@ -52,21 +67,6 @@ function createAnalyzeImportCore(registry: RegistryClient, repoConfig: RepoConfi
       codeSnippet: raw,
     };
   };
-}
-
-function firstLineForDependency(patch: string, dep: string): number {
-  let line = 0;
-  for (const row of patch.split(/\r?\n/)) {
-    line++;
-    if (!row.startsWith('+') || row.startsWith('+++')) {
-      continue;
-    }
-    const content = row.slice(1);
-    if (content.includes(`"${dep}"`) || content.includes(`'${dep}'`)) {
-      return line;
-    }
-  }
-  return 1;
 }
 
 export function createNpmAnalyzer(
@@ -90,8 +90,8 @@ export function createNpmAnalyzer(
         if (!pkg) {
           continue;
         }
-        const line = firstLineForDependency(patch, name);
-        const f = await analyzeImportCore(pkg, filePath, line, name);
+        const line = newFileLineOfQuotedKey(patch, name) ?? 1;
+        const f = await analyzeImportCore(pkg, filePath, line, name, true);
         if (f) {
           findings.push(f);
         }
@@ -105,7 +105,7 @@ export function createNpmAnalyzer(
       line: number,
       raw: string
     ): Promise<FindingInput | null> {
-      return analyzeImportCore(packageName, filePath, line, raw);
+      return analyzeImportCore(packageName, filePath, line, raw, false);
     },
   };
 }

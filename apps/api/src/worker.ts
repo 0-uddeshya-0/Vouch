@@ -29,6 +29,8 @@ import {
   collectManifestPackages,
   checkVulnerabilities,
   evaluateMaintainerGate,
+  collectFirstPartyPythonModules,
+  parseAddedPyprojectDeps,
   VOUCH_COMMENT_MARKER,
   type RepoConfig,
 } from '@vouch/core';
@@ -100,7 +102,7 @@ function isPyprojectTomlPath(filename: string): boolean {
 /**
  * Collect top-level package/module names imported across all PR source files.
  */
-function collectImportedPackages(files: PrFileInput[]): string[] {
+function collectImportedPackages(files: PrFileInput[], firstParty: ReadonlySet<string>): string[] {
   const packages = new Set<string>();
 
   for (const file of files) {
@@ -125,7 +127,7 @@ function collectImportedPackages(files: PrFileInput[]): string[] {
       const imports = extractPythonImports(file.patch);
       for (const imp of imports) {
         const moduleName = extractTopLevelModule(imp.module);
-        if (moduleName && !isPythonStandardLibrary(moduleName)) {
+        if (moduleName && !isPythonStandardLibrary(moduleName) && !firstParty.has(moduleName)) {
           packages.add(moduleName);
         }
       }
@@ -148,21 +150,6 @@ function parseAddedRequirementsDeps(patch: string): string[] {
     const base = t.split(/[ \t[<>=!]/)[0];
     if (base) {
       names.push(base);
-    }
-  }
-  return names;
-}
-
-function parseAddedPyprojectDeps(patch: string): string[] {
-  const names: string[] = [];
-  for (const row of patch.split(/\r?\n/)) {
-    if (!row.startsWith('+') || row.startsWith('+++')) {
-      continue;
-    }
-    const line = row.slice(1);
-    const m = line.match(/^\s*([a-zA-Z0-9_-]+)\s*=/);
-    if (m) {
-      names.push(m[1]);
     }
   }
   return names;
@@ -202,7 +189,7 @@ function analyzeDependencyQualityForPr(
 
   const pyprojectFile = files.find((f) => isPyprojectTomlPath(f.filename) && f.patch);
   if (pyprojectFile) {
-    const deps = parseAddedPyprojectDeps(pyprojectFile.patch);
+    const deps = parseAddedPyprojectDeps(pyprojectFile.patch).map((d) => d.name);
     if (deps.length > 0) {
       findings.push(
         ...analyzeDeclaredDependencies(deps, importedPackages, pyprojectFile.filename, repoConfig)
@@ -265,14 +252,22 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
         status: f.status,
       }));
 
+    // Modules that live in this repo (recognition/, src/pkg/, tests/…) are
+    // first-party: never look them up on PyPI. Repo tree at the PR head, plus
+    // the PR's own file list as a fallback when the tree call fails.
+    const firstParty = collectFirstPartyPythonModules([
+      ...(await listRepoPaths(octokit, owner, repo, commitSha)),
+      ...files.map((f) => f.filename),
+    ]);
+
     const allFindings: FindingInput[] = [];
 
     for (const file of prFiles) {
-      const findings = await analyzeFile(file.filename, file.patch, file.status, npmAnalyzer);
+      const findings = await analyzeFile(file.filename, file.patch, file.status, npmAnalyzer, firstParty);
       allFindings.push(...findings);
     }
 
-    const importedPackages = collectImportedPackages(prFiles);
+    const importedPackages = collectImportedPackages(prFiles, firstParty);
     const qualityFindings = analyzeDependencyQualityForPr(prFiles, importedPackages, repoConfig);
     allFindings.push(...qualityFindings);
 
@@ -336,7 +331,10 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
     const modelLabel = resolveModelLabel(env.VOUCH_MODE, llmTier1Calls, llmTier2Calls);
 
     const gate = repoConfig.gate === 'off' ? undefined : evaluateMaintainerGate({
-      files: prFiles,
+      // every changed file (renames/binaries carry no patch) so test files count
+      files: files
+        .filter((f) => f.status !== 'removed')
+        .map((f) => ({ filename: f.filename, patch: f.patch })),
       prTitle: job.data.prTitle ?? '',
       prBody: job.data.prBody,
       authorAssociation: job.data.authorAssociation ?? 'NONE',
@@ -468,11 +466,28 @@ async function upsertVouchComment(
   }
 }
 
+/** All file paths of the repository at `sha` (empty on failure or oversized trees). */
+async function listRepoPaths(
+  octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
+  owner: string,
+  repo: string,
+  sha: string
+): Promise<string[]> {
+  try {
+    const { data } = await octokit.git.getTree({ owner, repo, tree_sha: sha, recursive: 'true' });
+    return data.tree.flatMap((entry) => (entry.path ? [entry.path] : []));
+  } catch (error) {
+    console.error('[Worker] repo tree unavailable, using the PR file list only:', error);
+    return [];
+  }
+}
+
 async function analyzeFile(
   filename: string,
   patch: string,
   _status: string,
-  npmAnalyzer: ReturnType<typeof createNpmAnalyzer>
+  npmAnalyzer: ReturnType<typeof createNpmAnalyzer>,
+  firstParty: ReadonlySet<string>
 ): Promise<FindingInput[]> {
   const findings: FindingInput[] = [];
 
@@ -512,7 +527,7 @@ async function analyzeFile(
     const imports = extractPythonImports(patch);
     for (const imp of imports) {
       const moduleName = extractTopLevelModule(imp.module);
-      if (moduleName && !isPythonStandardLibrary(moduleName)) {
+      if (moduleName && !isPythonStandardLibrary(moduleName) && !firstParty.has(moduleName)) {
         const finding = await pypiAnalyzer.analyzeImportStatement(
           moduleName,
           filename,

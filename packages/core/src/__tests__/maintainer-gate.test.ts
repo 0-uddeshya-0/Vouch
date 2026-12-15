@@ -97,7 +97,7 @@ describe('evaluateMaintainerGate', () => {
     const result = evaluateMaintainerGate(
       gateInput({
         findings: [
-          { type: 'hallucination', severity: 'medium' },
+          { type: 'hallucination', severity: 'medium', confidence: 0.95 },
           { type: 'security', severity: 'critical' },
         ],
       })
@@ -170,5 +170,55 @@ describe('evaluateMaintainerGate', () => {
       'tests-present',
       'dependency-hygiene',
     ]);
+  });
+
+  it('warns (does not fail) on an unverified hallucination hint - Recognition#8 / #16 shape', () => {
+    const result = evaluateMaintainerGate(
+      gateInput({ findings: [{ type: 'hallucination', severity: 'medium', confidence: 0.85 }] })
+    );
+    const row = result.items.find((i) => i.id === 'real-packages');
+    expect(row?.status).toBe('warn');
+    expect(result.verdict).toBe('pass');
+  });
+
+  it('still fails on a proven hallucination (confidence >= 0.9)', () => {
+    const result = evaluateMaintainerGate(
+      gateInput({ findings: [{ type: 'hallucination', severity: 'medium', confidence: 0.95 }] })
+    );
+    expect(result.items.find((i) => i.id === 'real-packages')?.status).toBe('fail');
+    expect(result.verdict).toBe('fail');
+  });
+
+  it('does not demand tests for i18n, data, scripts, generated and config files (portfolio#14/#15/#19)', () => {
+    const result = evaluateMaintainerGate(
+      gateInput({
+        files: [
+          { filename: 'src/i18n/translations.ts' },
+          { filename: 'src/data/portfolio.ts' },
+          { filename: 'scripts/build-sitemap.mjs' },
+          { filename: 'deliveries/a/design.py' },
+          { filename: 'vite.config.ts' },
+        ],
+      })
+    );
+    expect(result.items.find((i) => i.id === 'tests-present')?.status).toBe('pass');
+  });
+
+  it('does not demand tests for a file that declares itself generated', () => {
+    const result = evaluateMaintainerGate(
+      gateInput({
+        files: [{ filename: 'recognition/design.py', patch: '+# Do not edit by hand\n+X = 1' }],
+      })
+    );
+    expect(result.items.find((i) => i.id === 'tests-present')?.status).toBe('pass');
+  });
+
+  it('still demands tests for real source, and accepts them when present', () => {
+    const missing = evaluateMaintainerGate(gateInput({ files: [{ filename: 'src/lib/feel.ts' }] }));
+    expect(missing.items.find((i) => i.id === 'tests-present')?.status).toBe('fail');
+    const present = evaluateMaintainerGate(
+      gateInput({ files: [{ filename: 'src/lib/a.ts' }, { filename: 'tests/test_a.py' }] })
+    );
+    expect(present.items.find((i) => i.id === 'tests-present')?.status).toBe('pass');
   });
 });

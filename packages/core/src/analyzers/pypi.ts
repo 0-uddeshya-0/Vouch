@@ -1,5 +1,6 @@
 import type { FindingInput } from '@vouch/types';
 import { extractAddedLinesFromPatch } from '../parsers/diff-lines';
+import { parseAddedPyprojectDeps } from '../parsers/pyproject';
 import { RegistryClient, defaultRegistryClient } from '../parsers/registry-client';
 
 export type PypiAnalyzer = {
@@ -63,12 +64,21 @@ function resolveDistributionName(moduleName: string): string {
   return IMPORT_TO_DISTRIBUTION[moduleName] ?? moduleName;
 }
 
+/**
+ * A project NAMED in a manifest that PyPI does not know cannot be installed:
+ * strong evidence. A module IMPORTED in code often differs from its PyPI
+ * distribution name (or is first-party/vendored), so a miss is only a hint.
+ */
+const CONFIDENCE_DECLARED = 0.9;
+const CONFIDENCE_IMPORTED = 0.5;
+
 function createAnalyzePyModule(registry: RegistryClient) {
   return async function analyzePyModule(
     moduleName: string,
     filePath: string,
     line: number,
-    raw: string
+    raw: string,
+    declared: boolean
   ): Promise<FindingInput | null> {
     const meta = await registry.getPypiPackage(resolveDistributionName(moduleName));
     if (meta.exists) {
@@ -81,7 +91,7 @@ function createAnalyzePyModule(registry: RegistryClient) {
     return {
       type: 'hallucination',
       severity: 'medium',
-      confidence: 0.8,
+      confidence: declared ? CONFIDENCE_DECLARED : CONFIDENCE_IMPORTED,
       filePath,
       lineStart: line,
       lineEnd: line,
@@ -111,7 +121,7 @@ export function createPypiAnalyzer(registry: RegistryClient): PypiAnalyzer {
         }
         const name = content.split(/[ \t[<>=!]/)[0];
         if (name && reqs.includes(name)) {
-          const f = await analyzePyModule(name, filePath, line, name);
+          const f = await analyzePyModule(name, filePath, line, name, true);
           if (f) {
             findings.push(f);
           }
@@ -122,28 +132,10 @@ export function createPypiAnalyzer(registry: RegistryClient): PypiAnalyzer {
 
     async analyzePyprojectToml(patch: string, filePath: string): Promise<{ findings: FindingInput[] }> {
       const findings: FindingInput[] = [];
-      const { syntheticSource } = extractAddedLinesFromPatch(patch);
-      const depNames = new Set<string>();
-      for (const line of syntheticSource.split(/\n/)) {
-        const m = line.match(/^\s*([a-zA-Z0-9_-]+)\s*=/);
-        if (m) {
-          depNames.add(m[1]);
-        }
-      }
-      let lineNo = 0;
-      for (const row of patch.split(/\r?\n/)) {
-        lineNo++;
-        if (!row.startsWith('+') || row.startsWith('+++')) {
-          continue;
-        }
-        const content = row.slice(1);
-        for (const dep of depNames) {
-          if (content.includes(dep)) {
-            const f = await analyzePyModule(dep, filePath, lineNo, dep);
-            if (f) {
-              findings.push(f);
-            }
-          }
+      for (const dep of parseAddedPyprojectDeps(patch)) {
+        const f = await analyzePyModule(dep.name, filePath, dep.line, dep.name, true);
+        if (f) {
+          findings.push(f);
         }
       }
       return { findings };
@@ -155,7 +147,7 @@ export function createPypiAnalyzer(registry: RegistryClient): PypiAnalyzer {
       line: number,
       raw: string
     ): Promise<FindingInput | null> {
-      return analyzePyModule(moduleName, filePath, line, raw);
+      return analyzePyModule(moduleName, filePath, line, raw, false);
     },
   };
 }

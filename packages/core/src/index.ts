@@ -42,6 +42,9 @@ export {
   dependencyParseLogger,
 } from './parsers/dependency-parser';
 export type { TypeScriptImport, PythonImport } from './parsers/dependency-parser';
+export { parseAddedPyprojectDeps } from './parsers/pyproject';
+export type { PyprojectDependency } from './parsers/pyproject';
+export { collectFirstPartyPythonModules } from './parsers/first-party';
 export { extractAddedNpmDependencies } from './parsers/manifest-fragments';
 export type { AddedManifestDependency } from './parsers/manifest-fragments';
 export { RegistryClient, defaultRegistryClient, registryClientLogger } from './parsers/registry-client';
