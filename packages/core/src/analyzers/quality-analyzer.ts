@@ -64,6 +64,29 @@ function parseAddedDependenciesFromPatch(patch: string): string[] {
     .map((dep) => dep.name);
 }
 
+/** Keys the patch shows inside a `devDependencies` block (only when the block header is visible). */
+function devDependencyNames(patch: string): Set<string> {
+  const names = new Set<string>();
+  let inside = false;
+  for (const row of patch.split(/\r?\n/)) {
+    if (row.startsWith('-')) {
+      continue;
+    }
+    const text = row.slice(1);
+    if (/^\s*"devDependencies"\s*:\s*\{/.test(text)) {
+      inside = true;
+    } else if (row.startsWith('@@') || /^\s*\}/.test(text)) {
+      inside = false;
+    } else if (inside) {
+      const key = /^\s*"([^"]+)"\s*:/.exec(text)?.[1];
+      if (key) {
+        names.add(key);
+      }
+    }
+  }
+  return names;
+}
+
 /** Real new-file line of the dependency, or null when the patch does not add it. */
 function lineForDependencyInPatch(patch: string, dep: string): number | null {
   return newFileLineOfQuotedKey(patch, dep);
@@ -239,7 +262,10 @@ export function analyzeDependencyQuality(input: QualityAnalyzerInput): FindingIn
 
   checkNativeAlternatives(union, filePath, patch, findings, repoConfig);
   checkRedundancy(union, filePath, patch, findings, repoConfig);
-  checkUnusedDeclared(declared, imported, filePath, patch, findings, repoConfig);
+  // devDependencies are tooling run from scripts and config, so "never imported" says nothing about them.
+  const dev = devDependencyNames(patch);
+  const runtime = declared.filter((d) => !dev.has(d) && !d.startsWith('@types/'));
+  checkUnusedDeclared(runtime, imported, filePath, patch, findings, repoConfig);
 
   return onePerPackage(findings);
 }

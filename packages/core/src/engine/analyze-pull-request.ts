@@ -73,6 +73,17 @@ export const isPyprojectTomlPath = (f: string): boolean =>
 
 const JS_FILE = /\.(ts|tsx|js|jsx)$/;
 
+const FIXTURE_PATH = /(^|\/)(tests?|__tests__|fixtures|test-fixtures|testdata)\//i;
+
+/**
+ * `@scope/name` where the repository has a `name/package.json` is a workspace
+ * package, not a registry lookup that failed.
+ */
+function isWorkspaceImport(name: string, repoPaths: readonly string[]): boolean {
+  const local = /^@[^/]+\/(.+)$/.exec(name)?.[1];
+  return !!local && repoPaths.some((p) => p === `${local}/package.json` || p.endsWith(`/${local}/package.json`));
+}
+
 /** Top-level package/module names imported across the changed source files. */
 function collectImportedPackages(files: readonly EngineFile[], firstParty: ReadonlySet<string>): string[] {
   const packages = new Set<string>();
@@ -136,7 +147,9 @@ function analyzeDependencyQualityForPr(
     );
   }
 
-  const requirements = files.find((f) => isRequirementsTxtPath(f.filename) && f.patch);
+  const requirements = files.find(
+    (f) => isRequirementsTxtPath(f.filename) && f.patch && !FIXTURE_PATH.test(f.filename)
+  );
   if (requirements) {
     const deps = parseAddedRequirementsDeps(requirements.patch);
     if (deps.length > 0) {
@@ -223,7 +236,7 @@ export async function analyzePullRequest(
     } else if (JS_FILE.test(filename)) {
       for (const imp of extractTypeScriptImports(patch, filename)) {
         const name = extractPackageName(imp.source);
-        if (name && !isNodeBuiltin(name)) {
+        if (name && !isNodeBuiltin(name) && !isWorkspaceImport(name, input.repoPaths ?? [])) {
           const finding = await npm.analyzeImportStatement(name, filename, imp.line, imp.source);
           if (finding) {
             findings.push(finding);

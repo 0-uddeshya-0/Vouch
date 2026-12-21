@@ -117,11 +117,12 @@ export function extractTypeScriptImports(patch: string, filename = 'file.ts'): T
     if (parseDiagnostics && parseDiagnostics.length > 0) {
       // The added lines of a partial hunk rarely form a valid program. Fall back to
       // parsing each import-shaped line on its own rather than dropping them all.
-      dependencyParseLogger.error('typescript_syntax_error', {
-        diagnosticCount: parseDiagnostics.length,
-        filename,
-      });
-      return extractTypeScriptImportsLineByLine(syntheticSource, syntheticLineToNewFileLine, filename);
+      const recovered = extractTypeScriptImportsLineByLine(syntheticSource, syntheticLineToNewFileLine, filename);
+      // Only worth a log when something looked like an import and nothing could be read.
+      if (recovered.length === 0 && /\bimport\b|\brequire\(/.test(syntheticSource)) {
+        dependencyParseLogger.error('typescript_syntax_error', { diagnosticCount: parseDiagnostics.length, filename });
+      }
+      return recovered;
     }
 
     return collectTypeScriptImportsFromSourceFile(sf, syntheticLineToNewFileLine);
@@ -322,7 +323,6 @@ export function extractPythonImports(patch: string): PythonImport[] {
     if (tree.rootNode.hasError) {
       // Same fallback as TypeScript: a partial hunk (dangling indent, half a block)
       // must not hide the import statements it contains.
-      dependencyParseLogger.error('python_tree_has_error', {});
       const fallback: PythonImport[] = [];
       syntheticSource.split('\n').forEach((raw, index) => {
         const line = raw.trim();
