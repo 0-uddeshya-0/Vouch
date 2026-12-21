@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Stack** | Next.js 14 (App Router) · React 18 · Tailwind CSS 3 · NextAuth 4 |
+| **Stack** | Next.js 15 (App Router) · React 18 · Tailwind CSS 3 · NextAuth 4 |
 | **Source** | `apps/dashboard/src` |
 | **Live** | https://vouch-dashboard.vercel.app |
 | **Companion docs** | [PRD](PRD.md) · [Architecture](ARCHITECTURE.md) · [Security & Access](SECURITY-ACCESS.md) |

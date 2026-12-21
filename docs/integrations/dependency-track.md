@@ -24,11 +24,13 @@ curl -X PUT "$DTRACK_URL/api/v1/bom" \
 
 ## What Vouch does not do (yet)
 
-- It does not call the Dependency-Track API itself, monitor components after merge, or evaluate
-  licence or operational policies.
-- Its SBOM lists components from `package-lock.json` and pinned `requirements.txt` only: no hashes,
-  licences, dependency tree or Maven artifacts.
+- It does not call the Dependency-Track API itself, or evaluate licence or operational policies.
+- It keeps no component history. A [scheduled scan](github-action.md#scheduled-scan-continuous-monitoring)
+  re-checks the current lockfiles daily, but it has no portfolio view, audit trail or notifications of
+  its own.
+- Its SBOM lists components and versions only (see the [files it reads](../reference/cli.md#scan)): no
+  hashes, licences or dependency tree.
 - It reports OSV advisories, not the NVD/GitHub/Snyk/Sonatype feeds Dependency-Track can combine.
 
-Continuous monitoring is on the [roadmap](../ROADMAP.md); until then run Dependency-Track beside Vouch
-rather than expecting Vouch to be it.
+For a portfolio of deployed projects, run Dependency-Track beside Vouch rather than expecting Vouch to
+be it.

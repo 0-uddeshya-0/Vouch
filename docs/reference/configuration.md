@@ -1,7 +1,8 @@
 # Configuration: `vouch.json`
 
 Place `vouch.json` (or `.vouchrc.json`) at the repository root. The GitHub App reads it from the default
-branch (cached for five minutes); the CLI reads it from the working directory. All keys are optional.
+branch (cached for five minutes); the CLI reads it from the base ref of the diff (or the working tree with
+`--local-config`). All keys are optional.
 
 ```json
 {
@@ -30,6 +31,11 @@ branch (cached for five minutes); the CLI reads it from the working directory. A
 
 An invalid file is rejected as a whole (the App falls back to defaults; the CLI prints the validation
 error and exits `2`).
+
+## `.vouch/decisions.json`
+
+Accepted findings, each with a reason and optional expiry. See
+[recorded decisions](../concepts/tuning.md#recorded-decisions).
 
 ## Environment (self-hosted App only)
 

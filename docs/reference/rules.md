@@ -10,7 +10,7 @@ and in SARIF output as the rule identifier. Blocking means the rule can satisfy 
 | `hallucination.pypi` | A package declared in `requirements.txt` / `pyproject.toml`, or imported in Python, that PyPI does not have | 0.9 declared, 0.5 imported | only at 0.9 and above |
 | `secret.format` | A credential in a known format (cloud keys, tokens, private keys: 12 formats) with placeholders filtered | high | yes (`high`/`critical`) |
 | `secret.entropy` | A long high-entropy value assigned to a secret-looking name, as a backstop for formats not covered | 0.5 | no (low severity) |
-| `vuln.osv` | An added dependency version with a known advisory in [OSV](https://osv.dev), aggregated per package | from the advisory | yes if `high`/`critical` |
+| `vuln.osv` | An added dependency version with a known advisory in [OSV](https://osv.dev), aggregated per package, with the version that fixes it. `MAL-` advisories are `critical`; an advisory with no published severity is `medium` | 1.0 | yes if `high`/`critical` |
 | `deps.unused` | A dependency added to a manifest that the PR's code never imports | medium | no |
 | `deps.redundant` | A second library for something already added (for example two HTTP clients) | medium | no |
 | `deps.native-alternative` | A package the runtime now provides natively | low | no |
@@ -25,7 +25,8 @@ and in SARIF output as the rule identifier. Blocking means the rule can satisfy 
 
 All rules look at **added lines** of the pull-request diff, plus the file list of the repository tree
 (used to recognise first-party Python modules and tracked lockfiles). Removed lines are ignored, and
-version bumps are not reported as new unused dependencies.
+version bumps are not reported as new unused dependencies. When a patch holds only part of a file and the
+parser cannot read the fragment, imports are recovered line by line.
 
 Files skipped by the entropy scanner: lockfiles, minified and map files, snapshots, Markdown/MDX/text/RST,
 HTML/SVG, IFC models, and test or fixture files (a fake credential in a test is test data; the

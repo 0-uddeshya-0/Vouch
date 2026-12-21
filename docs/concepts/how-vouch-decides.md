@@ -30,10 +30,9 @@ merges or closes anything.
 ## Absent versus unknown
 
 "Vouch found nothing" and "Vouch could not check" are different outcomes. A failed OSV lookup is logged
-and surfaced (the CLI prints a warning, or exits `2` for `scan`). One known gap: when a patch shows only
-part of an existing source file, the parser can fail on the fragment and the imports in that file are not
-extracted at all. Vouch does not report that case yet, so for modified (not new) source files a clean
-result means "no problem in the parts Vouch could read". It is tracked in the [roadmap](../ROADMAP.md).
+and surfaced (the CLI prints a warning, or exits `2` for `scan`). When a patch shows only part of a source
+file and the parser cannot read the fragment, imports are recovered line by line; a construct split across
+lines that the patch does not show can still be missed.
 
 ## No scores
 

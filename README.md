@@ -8,7 +8,7 @@
 [![Install the App](https://img.shields.io/badge/GitHub%20App-install%20vouch--review-34d399?style=flat-square&logo=github)](https://github.com/apps/vouch-review)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Tests](https://img.shields.io/badge/tests-192%20passing-success?style=flat-square)](packages/core/src/__tests__)
+[![Tests](https://img.shields.io/badge/tests-208%20passing-success?style=flat-square)](packages/core/src/__tests__)
 [![Runs free](https://img.shields.io/badge/infra%20cost-%240%2Fmonth-22c55e?style=flat-square)](docs/DEPLOYMENT.md)
 
 **[Install on your repo](https://github.com/apps/vouch-review)** ·
@@ -42,7 +42,7 @@ block a merge.
 | 🛡️ | **Maintainer Gate** | per-PR verdict: packages real, tests present, issue linked, no secrets — strict for external contributors, advisory for your team |
 | 👻 | **Hallucinated / slopsquatted packages** | live npm & PyPI lookup — a package *declared* in a manifest with a definitive 404 is proof; an unknown *import* is only a hint |
 | 🔑 | **Committed secrets** | 12 credential formats + entropy, with placeholder filtering |
-| 🚨 | **Known CVEs** | [OSV](https://osv.dev) advisory IDs, aggregated per package |
+| 🚨 | **Known CVEs** | [OSV](https://osv.dev) advisory IDs with severity and the fixed version, aggregated per package |
 | 🧹 | **Dependency slop** | redundant clients, native replacements, declared-but-unused |
 | 🧱 | **CI & supply-chain config** | workflow script injection, unpinned third-party actions, `write-all` tokens, `curl \| sh`, lockfile drift — advisory, never blocking |
 | 🧠 | **Logic flaws** *(opt-in)* | local Ollama (free) or Anthropic Haiku→Sonnet |
@@ -184,6 +184,14 @@ opt-in, since many repos have no issue culture. Low-severity notes (the
 high-entropy secret backstop, medium CVEs) are always advisory and never block
 a merge. Rule ids and every option: **[docs/reference](docs/reference/configuration.md)**.
 
+**Accepting one finding** — record it with a reason in `.vouch/decisions.json`. It is read from the target
+branch, so a pull request cannot mute itself:
+**[recorded decisions](docs/concepts/tuning.md#recorded-decisions)**.
+
+**Watching what you already ship** — `vouch scan` checks every lockfile against OSV; the Action's
+`command: scan` runs it
+**[on a schedule](docs/integrations/github-action.md#scheduled-scan-continuous-monitoring)**.
+
 **Key environment variables** — see [`.env.example`](.env.example) for all:
 
 | Variable | Purpose |
@@ -203,13 +211,13 @@ docker compose -f infra/docker/docker-compose.dev.yml up -d db redis
 npx prisma migrate dev
 pnpm dev                          # API + worker + dashboard
 
-pnpm test                         # core 177 · cli 6 · extension 9
+pnpm test                         # core 186 · api 2 · cli 11 · extension 9
 pnpm build && pnpm typecheck
 ```
 
 ```
 apps/api          Fastify webhooks + BullMQ worker (+ all-in-one & demo entries)
-apps/dashboard    Next.js 14 triage UI
+apps/dashboard    Next.js 15 triage UI
 packages/core     Analysis engine, analyzers, registry clients, OSV, LLM router, formatters
 packages/cli      `vouch` command: review a diff, scan, SBOM, SARIF
 apps/extension    Browser extension (MV3, no build step)
