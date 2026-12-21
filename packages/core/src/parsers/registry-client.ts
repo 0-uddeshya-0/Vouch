@@ -44,22 +44,9 @@ export interface NpmPackageInfo {
    * "unknown", and callers must NOT report the package as hallucinated.
    */
   verified: boolean;
-  created?: string;
-  description?: string;
-  latestVersion?: string;
-  license?: string;
 }
 
-export interface PypiPackageInfo {
-  name: string;
-  exists: boolean;
-  /** Same semantics as NpmPackageInfo.verified */
-  verified: boolean;
-  /** ISO upload time for a release if present */
-  created?: string;
-  summary?: string;
-  latestVersion?: string;
-}
+export type PypiPackageInfo = NpmPackageInfo;
 
 export interface RegistryClientOptions {
   /** @default 300_000 (5m) */
@@ -123,13 +110,9 @@ function normalizePypiName(name: string): string {
   return name.trim().toLowerCase().replace(/_/g, '-');
 }
 
-/** Cached marker for definitive 404s so missing packages are not re-fetched every call. */
-const NOT_FOUND_SENTINEL = '__vouch_not_found__';
-
-type RegistryLookup =
-  | { status: 'ok'; data: unknown }
-  | { status: 'not_found' }
-  | { status: 'error' };
+/** Cached answers: only the yes/no is kept, never the registry document. */
+const FOUND = '1';
+const NOT_FOUND = '0';
 
 export class RegistryClient {
   private readonly cacheTtlMs: number;
@@ -153,24 +136,22 @@ export class RegistryClient {
     this.cache = options.cache ?? new InMemoryRegistryCache();
   }
 
-  private async cachedJson(url: string, cacheKey: string): Promise<RegistryLookup> {
+  /**
+   * Existence check with HEAD. A full npm document can be tens of megabytes
+   * (`next` is 31 MB), enough to exhaust a small instance on an ordinary
+   * dependency bump, and only the status code is needed.
+   */
+  private async lookup(name: string, url: string, cacheKey: string): Promise<NpmPackageInfo> {
     const hit = await this.cache.get(cacheKey);
-    if (hit) {
-      if (hit === NOT_FOUND_SENTINEL) {
-        return { status: 'not_found' };
-      }
-      try {
-        return { status: 'ok', data: JSON.parse(hit) as unknown };
-      } catch {
-        return { status: 'error' };
-      }
+    if (hit === FOUND || hit === NOT_FOUND) {
+      return { name, exists: hit === FOUND, verified: true };
     }
 
     let res: Response;
     try {
       res = await fetchWithBackoff(
         url,
-        { headers: { Accept: 'application/json' } },
+        { method: 'HEAD', headers: { Accept: 'application/json' } },
         { maxRetries: this.maxRetries, initialBackoffMs: this.initialBackoffMs }
       );
     } catch (err) {
@@ -178,104 +159,27 @@ export class RegistryClient {
         url,
         message: err instanceof Error ? err.message : String(err),
       });
-      return { status: 'error' };
+      return { name, exists: false, verified: false };
     }
 
-    if (res.status === 404) {
-      await this.cache.set(cacheKey, NOT_FOUND_SENTINEL, this.cacheTtlMs);
-      return { status: 'not_found' };
-    }
-
-    if (!res.ok) {
+    if (res.status !== 404 && !res.ok) {
       registryClientLogger.warn('http_error', { url, status: res.status });
-      return { status: 'error' };
+      return { name, exists: false, verified: false };
     }
 
-    const text = await res.text();
-    await this.cache.set(cacheKey, text, this.cacheTtlMs);
-    try {
-      return { status: 'ok', data: JSON.parse(text) as unknown };
-    } catch {
-      return { status: 'error' };
-    }
+    await this.cache.set(cacheKey, res.ok ? FOUND : NOT_FOUND, this.cacheTtlMs);
+    return { name, exists: res.ok, verified: true };
   }
 
-  async getNpmPackage(packageName: string): Promise<NpmPackageInfo> {
-    const encoded = encodeURIComponent(packageName);
-    const url = `${this.npmRegistryBase}/${encoded}`;
-    const cacheKey = `npm:${packageName}`;
-    const lookup = await this.cachedJson(url, cacheKey);
-
-    if (lookup.status === 'not_found') {
-      return { name: packageName, exists: false, verified: true };
-    }
-    if (lookup.status === 'error') {
-      return { name: packageName, exists: false, verified: false };
-    }
-
-    const data = lookup.data as
-      | {
-          name?: string;
-          time?: { created?: string; [v: string]: string | undefined };
-          description?: string;
-          'dist-tags'?: { latest?: string };
-          license?: string;
-        }
-      | null;
-
-    if (!data || typeof data !== 'object') {
-      return { name: packageName, exists: false, verified: false };
-    }
-
-    const created = data.time?.created;
-    const latest = data['dist-tags']?.latest;
-
-    return {
-      name: data.name ?? packageName,
-      exists: true,
-      verified: true,
-      created,
-      description: data.description,
-      latestVersion: latest,
-      license: typeof data.license === 'string' ? data.license : undefined,
-    };
+  getNpmPackage(packageName: string): Promise<NpmPackageInfo> {
+    const url = `${this.npmRegistryBase}/${encodeURIComponent(packageName)}`;
+    return this.lookup(packageName, url, `npm:${packageName}`);
   }
 
-  async getPypiPackage(packageName: string): Promise<PypiPackageInfo> {
+  getPypiPackage(packageName: string): Promise<PypiPackageInfo> {
     const norm = normalizePypiName(packageName);
     const url = `${this.pypiBase}/pypi/${encodeURIComponent(norm)}/json`;
-    const cacheKey = `pypi:${norm}`;
-    const lookup = await this.cachedJson(url, cacheKey);
-
-    if (lookup.status === 'not_found') {
-      return { name: packageName, exists: false, verified: true };
-    }
-    if (lookup.status === 'error') {
-      return { name: packageName, exists: false, verified: false };
-    }
-
-    const data = lookup.data as
-      | {
-          info?: { name?: string; summary?: string; version?: string };
-          urls?: { upload_time?: string }[];
-        }
-      | null;
-
-    if (!data || !data.info) {
-      return { name: packageName, exists: false, verified: false };
-    }
-
-    const info = data.info;
-    const upload = Array.isArray(data.urls) && data.urls[0]?.upload_time ? data.urls[0].upload_time : undefined;
-
-    return {
-      name: info.name ?? packageName,
-      exists: true,
-      verified: true,
-      summary: info.summary,
-      latestVersion: info.version,
-      created: upload,
-    };
+    return this.lookup(packageName, url, `pypi:${norm}`);
   }
 }
 
