@@ -115,11 +115,14 @@ export function extractTypeScriptImports(patch: string, filename = 'file.ts'): T
     const parseDiagnostics = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] })
       .parseDiagnostics;
     if (parseDiagnostics && parseDiagnostics.length > 0) {
-      dependencyParseLogger.error('typescript_syntax_error', {
-        diagnosticCount: parseDiagnostics.length,
-        filename,
-      });
-      return [];
+      // The added lines of a partial hunk rarely form a valid program. Fall back to
+      // parsing each import-shaped line on its own rather than dropping them all.
+      const recovered = extractTypeScriptImportsLineByLine(syntheticSource, syntheticLineToNewFileLine, filename);
+      // Only worth a log when something looked like an import and nothing could be read.
+      if (recovered.length === 0 && /\bimport\b|\brequire\(/.test(syntheticSource)) {
+        dependencyParseLogger.error('typescript_syntax_error', { diagnosticCount: parseDiagnostics.length, filename });
+      }
+      return recovered;
     }
 
     return collectTypeScriptImportsFromSourceFile(sf, syntheticLineToNewFileLine);
@@ -131,11 +134,34 @@ export function extractTypeScriptImports(patch: string, filename = 'file.ts'): T
   }
 }
 
+function extractTypeScriptImportsLineByLine(
+  source: string,
+  lineMap: number[],
+  filename: string
+): TypeScriptImport[] {
+  const out: TypeScriptImport[] = [];
+  source.split('\n').forEach((raw, index) => {
+    let line = raw.trim();
+    if (!/^(?:import\b|export\b|\}\s*from\b)|\brequire\s*\(/.test(line) || /^(?:\/\/|\*|\/\*)/.test(line)) {
+      return;
+    }
+    // Last line of a multi-line import: `} from 'x';`
+    line = line.replace(/^\}\s*from\b/, 'import {_} from');
+    const sf = ts.createSourceFile(filename, line, ts.ScriptTarget.Latest, true, scriptKindFromFilename(filename));
+    const diagnostics = (sf as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics;
+    if (diagnostics && diagnostics.length > 0) {
+      return;
+    }
+    out.push(...collectTypeScriptImportsFromSourceFile(sf, [lineMap[index]]));
+  });
+  return out;
+}
+
 /* ─── Python (tree-sitter) ─────────────────────────────────────────────── */
 
 type TreeSitterParser = {
   setLanguage(lang: unknown): void;
-  parse(source: string): { rootNode: TreeSitterNode };
+  parse(source: string, oldTree?: null, options?: { bufferSize: number }): { rootNode: TreeSitterNode };
 };
 
 interface TreeSitterNode {
@@ -290,13 +316,26 @@ export function extractPythonImports(patch: string): PythonImport[] {
 
     const parser = getPythonParser();
     if (!parser) {
-      return [];
+      return extractPythonImportsFromText(syntheticSource, syntheticLineToNewFileLine);
     }
 
-    const tree = parser.parse(syntheticSource);
+    // The default buffer is 32 KB; a larger source throws "Invalid argument".
+    const tree = parser.parse(syntheticSource, null, { bufferSize: syntheticSource.length * 2 + 1 });
     if (tree.rootNode.hasError) {
-      dependencyParseLogger.error('python_tree_has_error', {});
-      return [];
+      // Same fallback as TypeScript: a partial hunk (dangling indent, half a block)
+      // must not hide the import statements it contains.
+      const fallback: PythonImport[] = [];
+      syntheticSource.split('\n').forEach((raw, index) => {
+        const line = raw.trim();
+        if (!/^(?:import\s|from\s+[\w.]+\s+import\b)/.test(line)) {
+          return;
+        }
+        const single = parser.parse(line);
+        if (!single.rootNode.hasError) {
+          collectPythonFromNode(single.rootNode, [syntheticLineToNewFileLine[index]], fallback);
+        }
+      });
+      return fallback;
     }
 
     const out: PythonImport[] = [];
@@ -306,8 +345,30 @@ export function extractPythonImports(patch: string): PythonImport[] {
     dependencyParseLogger.error('python_parse_exception', {
       message: err instanceof Error ? err.message : String(err),
     });
-    return [];
+    // The native parser failing must not read as "this file imports nothing".
+    const { syntheticSource, syntheticLineToNewFileLine } = extractAddedLinesFromPatch(patch);
+    return extractPythonImportsFromText(syntheticSource, syntheticLineToNewFileLine);
   }
+}
+
+/** Plain-text reading of single-line absolute imports, for when tree-sitter is unavailable or throws. */
+export function extractPythonImportsFromText(source: string, lineMap: readonly number[]): PythonImport[] {
+  const out: PythonImport[] = [];
+  source.split('\n').forEach((raw, index) => {
+    const text = raw.split('#')[0].trim();
+    const line = lineMap[index] ?? index + 1;
+    const from = /^from\s+([A-Za-z_][\w.]*)\s+import\s+(.+)$/.exec(text);
+    if (from) {
+      out.push({ line, module: from[1].split('.')[0], name: `from ${from[1]} import ${from[2].replace(/[()\\]/g, '').trim() || '…'}` });
+      return;
+    }
+    const plain = /^import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)$/.exec(text);
+    for (const part of plain?.[1].split(',') ?? []) {
+      const mod = part.trim().split(/\s+/)[0];
+      out.push({ line, module: mod.split('.')[0], name: `import ${mod}` });
+    }
+  });
+  return out;
 }
 
 export { extractPackageName, extractTopLevelModule, isNodeBuiltin, isPythonStandardLibrary } from './module-utils';

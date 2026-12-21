@@ -20,11 +20,8 @@ const GATE_PREVIEW = [
   { ok: true, label: 'Dependency hygiene', detail: 'no unused or redundant packages' },
 ];
 
-export default async function Home({
-  searchParams,
-}: {
-  searchParams?: { error?: string };
-}) {
+export default async function Home(props: { searchParams?: Promise<{ error?: string }> }) {
+  const searchParams = await props.searchParams;
   const session = await getServerSession(authOptions);
   const demo = isDemoMode();
   const canViewFindings = Boolean(session) || demo;

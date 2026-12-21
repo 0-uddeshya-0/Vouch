@@ -196,7 +196,7 @@ state (`status`, `dismissedBy`, `dismissedAt`).
 
 ## Dashboard
 
-Next.js 14 App Router. Server components query Postgres directly via Prisma —
+Next.js 15 App Router. Server components query Postgres directly via Prisma —
 there is no REST hop between dashboard and database. Sign-in is GitHub OAuth
 (via the same GitHub App's client ID), gated by `DASHBOARD_ALLOWED_LOGINS`;
 in production an empty allowlist rejects everyone, because findings contain

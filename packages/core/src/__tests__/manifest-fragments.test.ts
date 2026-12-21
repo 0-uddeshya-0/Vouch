@@ -68,7 +68,7 @@ describe('extractAddedNpmDependencies', () => {
   it('feeds fragment deps into the OSV package extractor', () => {
     const patch = ['@@ -10,2 +10,3 @@', '+    "lodash": "4.17.15",'].join('\n');
     expect(extractNpmPackagesFromPatch(patch)).toEqual([
-      { name: 'lodash', version: '4.17.15', ecosystem: 'npm' },
+      { name: 'lodash', version: '4.17.15', ecosystem: 'npm', line: 10 },
     ]);
   });
 

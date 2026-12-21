@@ -17,6 +17,7 @@ import {
   analyzeDeclaredDependencies,
   analyzeDependencyQuality,
 } from '../analyzers/quality-analyzer';
+import { applyDecisions, type Decision } from '../config/decisions';
 import { DEFAULT_REPO_CONFIG, type RepoConfig } from '../config/repo-config';
 import {
   extractPackageName,
@@ -47,6 +48,8 @@ export interface AnalyzePullRequestInput {
   repoPaths?: readonly string[];
   config?: RepoConfig;
   registry: RegistryClient;
+  /** Reviewed suppressions, read from the target branch (see config/decisions.ts). */
+  decisions?: readonly Decision[];
   /** Query OSV for vulnerable versions of added dependencies. Default true. */
   osv?: boolean;
   fetchImpl?: typeof fetch;
@@ -55,6 +58,8 @@ export interface AnalyzePullRequestInput {
 export interface AnalyzePullRequestResult {
   findings: FindingInput[];
   importedPackages: string[];
+  /** Findings hidden by a reviewed decision */
+  suppressed: Array<{ finding: FindingInput; decision: Decision }>;
   qualityFindingsCount: number;
   /** Set when the OSV query failed; analysis continues without CVE findings. */
   osvError?: string;
@@ -67,6 +72,17 @@ export const isPyprojectTomlPath = (f: string): boolean =>
   f === 'pyproject.toml' || f.endsWith('/pyproject.toml');
 
 const JS_FILE = /\.(ts|tsx|js|jsx)$/;
+
+const FIXTURE_PATH = /(^|\/)(tests?|__tests__|fixtures|test-fixtures|testdata)\//i;
+
+/**
+ * `@scope/name` where the repository has a `name/package.json` is a workspace
+ * package, not a registry lookup that failed.
+ */
+function isWorkspaceImport(name: string, repoPaths: readonly string[]): boolean {
+  const local = /^@[^/]+\/(.+)$/.exec(name)?.[1];
+  return !!local && repoPaths.some((p) => p === `${local}/package.json` || p.endsWith(`/${local}/package.json`));
+}
 
 /** Top-level package/module names imported across the changed source files. */
 function collectImportedPackages(files: readonly EngineFile[], firstParty: ReadonlySet<string>): string[] {
@@ -131,7 +147,9 @@ function analyzeDependencyQualityForPr(
     );
   }
 
-  const requirements = files.find((f) => isRequirementsTxtPath(f.filename) && f.patch);
+  const requirements = files.find(
+    (f) => isRequirementsTxtPath(f.filename) && f.patch && !FIXTURE_PATH.test(f.filename)
+  );
   if (requirements) {
     const deps = parseAddedRequirementsDeps(requirements.patch);
     if (deps.length > 0) {
@@ -218,7 +236,7 @@ export async function analyzePullRequest(
     } else if (JS_FILE.test(filename)) {
       for (const imp of extractTypeScriptImports(patch, filename)) {
         const name = extractPackageName(imp.source);
-        if (name && !isNodeBuiltin(name)) {
+        if (name && !isNodeBuiltin(name) && !isWorkspaceImport(name, input.repoPaths ?? [])) {
           const finding = await npm.analyzeImportStatement(name, filename, imp.line, imp.source);
           if (finding) {
             findings.push(finding);
@@ -252,8 +270,20 @@ export async function analyzePullRequest(
     }
   }
 
+  // "Unused" on a package that does not exist is noise: the hallucination already says to remove it.
+  const missing = new Set(
+    findings.filter((f) => f.type === 'hallucination').map((f) => f.codeSnippet)
+  );
+  const deduped = findings.filter((f) => !(f.type === 'anti-pattern' && f.codeSnippet && missing.has(f.codeSnippet)));
+
+  const { kept, suppressed } = applyDecisions(
+    deduped.filter((f) => !(f.ruleId && config.rules[f.ruleId] === 'off')),
+    input.decisions ?? []
+  );
+
   return {
-    findings: findings.filter((f) => !(f.ruleId && config.rules[f.ruleId] === 'off')),
+    findings: kept,
+    suppressed,
     importedPackages,
     qualityFindingsCount: quality.length,
     osvError,

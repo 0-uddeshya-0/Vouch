@@ -66,10 +66,12 @@ test('pypiSignals reads first/last upload and yanked', () => {
 });
 
 test('osvSignals separates malicious advisories from ordinary ones', () => {
-  assert.equal(osvSignals([])[0].level, 'ok');
-  const s = osvSignals([{ id: 'MAL-2026-1' }, { id: 'GHSA-1' }]);
+  assert.deepEqual(osvSignals([], [], '1.0.0').map((x) => x.level), ['ok']);
+  const all = [{ id: 'MAL-2026-1' }, { id: 'GHSA-1' }, { id: 'GHSA-2' }];
+  const s = osvSignals(all, [{ id: 'GHSA-1' }], '2.0.0');
   assert.ok(s.some((x) => x.level === 'warn' && /MAL-2026-1/.test(x.text)));
-  assert.ok(s.some((x) => x.level === 'note' && /1 known advisory/.test(x.text)));
+  assert.ok(s.some((x) => x.level === 'warn' && /1 known advisory affects the latest version 2\.0\.0 \(1 affects other versions\)/.test(x.text)));
+  assert.equal(osvSignals([{ id: 'GHSA-2' }], [], '2.0.0')[0].level, 'ok');
 });
 
 test('addedNpmDepsFromPatch only returns added deps inside dependency blocks', () => {

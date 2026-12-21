@@ -30,8 +30,9 @@ steps:
 The first run always exits `0` so the report is kept; the second fails the build on proof-tier findings.
 Pull `vouch.sarif` from the build artifacts, or with the SARIF SAST Scans Tab extension.
 
-Maven projects: `pom.xml` is not analysed yet, so `scan`/`sbom` will report "no supported lockfile" for
-a Maven-only repo. Secrets, CI-config and npm/PyPI rules still run on whatever else changed.
+Maven projects: `scan` and `sbom` read the direct dependencies in `pom.xml` (literal or locally defined
+versions only, no transitives). `review` does not check Maven additions; secrets and CI-config rules still
+run on the diff. For scheduled monitoring run `vouch scan` in a scheduled pipeline.
 
 ## GitLab CI
 

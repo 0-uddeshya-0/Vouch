@@ -15,25 +15,13 @@ describe('RegistryClient', () => {
     jest.restoreAllMocks();
   });
 
-  it('returns npm metadata on 200', async () => {
-    global.fetch = jest.fn().mockResolvedValue(
-      mockResponse(
-        200,
-        JSON.stringify({
-          name: 'left-pad',
-          description: 'pad',
-          time: { created: '2015-10-26T01:25:45.025Z' },
-          'dist-tags': { latest: '1.3.0' },
-          license: 'WTFPL',
-        })
-      )
-    ) as unknown as typeof fetch;
+  it('asks only whether the package exists, never downloading its document', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(mockResponse(200, ''));
+    global.fetch = fetchMock as unknown as typeof fetch;
 
     const c = new RegistryClient({ cacheTtlMs: 60_000, maxRetries: 0 });
-    const info = await c.getNpmPackage('left-pad');
-    expect(info.exists).toBe(true);
-    expect(info.latestVersion).toBe('1.3.0');
-    expect(info.created).toContain('2015');
+    expect(await c.getNpmPackage('next')).toEqual({ name: 'next', exists: true, verified: true });
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'HEAD' });
   });
 
   it('marks npm package missing on 404', async () => {
@@ -76,7 +64,6 @@ describe('RegistryClient', () => {
     const c = new RegistryClient({ maxRetries: 0 });
     const info = await c.getPypiPackage('requests');
     expect(info.exists).toBe(true);
-    expect(info.latestVersion).toBe('2.31.0');
   });
 
   it('retries on 429 then succeeds', async () => {

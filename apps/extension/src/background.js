@@ -19,12 +19,17 @@ const json = async (url, init) => {
   return res.json();
 };
 
-async function osv(ecosystem, name) {
+async function osv(ecosystem, name, version) {
   const res = await json('https://api.osv.dev/v1/query', {
     method: 'POST',
-    body: JSON.stringify({ package: { name, ecosystem } }),
+    body: JSON.stringify({ package: { name, ecosystem }, ...(version && { version }) }),
   });
   return res?.vulns ?? [];
+}
+
+async function advisories(ecosystem, name, latest) {
+  const [all, current] = await Promise.all([osv(ecosystem, name), osv(ecosystem, name, latest)]);
+  return osvSignals(all, current, latest);
 }
 
 async function packageTrust({ ecosystem, name }) {
@@ -34,13 +39,13 @@ async function packageTrust({ ecosystem, name }) {
     if (!doc) {
       return { signals: [notFoundSignal(ecosystem, name)] };
     }
-    return { signals: [...npmSignals(doc, now), ...osvSignals(await osv('npm', name))] };
+    return { signals: [...npmSignals(doc, now), ...(await advisories('npm', name, doc['dist-tags']?.latest))] };
   }
   const doc = await json(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`);
   if (!doc) {
     return { signals: [notFoundSignal(ecosystem, name)] };
   }
-  return { signals: [...pypiSignals(doc, now), ...osvSignals(await osv('PyPI', name))] };
+  return { signals: [...pypiSignals(doc, now), ...(await advisories('PyPI', name, doc.info?.version))] };
 }
 
 async function prVerdict({ owner, repo, number }) {

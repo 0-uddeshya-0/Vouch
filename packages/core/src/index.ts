@@ -27,6 +27,7 @@ export { scanForSecrets } from './security/secrets';
 export { entropyScanner } from './security/entropy';
 export {
   VOUCH_COMMENT_MARKER,
+  formatResolvedComment,
   buildCheckRunPresentation,
   classifyFinding,
   formatPRComment,
@@ -63,9 +64,12 @@ export {
   DEFAULT_REPO_CONFIG,
   clearRepoConfigCache,
   fetchRepoConfig,
+  fetchDecisions,
   meetsSlopThreshold,
   repoConfigFileSchema,
   resolveRepoConfig,
   shouldIgnorePackage,
 } from './config/repo-config';
 export type { RepoConfig, RepoConfigFile } from './config/repo-config';
+export { applyDecisions, parseDecisions, DECISIONS_PATH } from './config/decisions';
+export type { Decision } from './config/decisions';

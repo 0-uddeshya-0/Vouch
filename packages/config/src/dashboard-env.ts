@@ -4,19 +4,19 @@ import { exitOnEnvValidationFailure } from './format-zod-env';
 const dashboardEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATABASE_URL: z
-    .string({ required_error: 'DATABASE_URL is required to connect to PostgreSQL' })
+    .string({ error: 'DATABASE_URL is required to connect to PostgreSQL' })
     .min(1, 'DATABASE_URL is required to connect to PostgreSQL'),
   NEXTAUTH_URL: z
-    .string({ required_error: 'NEXTAUTH_URL is required for NextAuth callbacks' })
+    .string({ error: 'NEXTAUTH_URL is required for NextAuth callbacks' })
     .url('NEXTAUTH_URL must be a valid URL (e.g. http://localhost:3002)'),
   NEXTAUTH_SECRET: z
-    .string({ required_error: 'NEXTAUTH_SECRET is required to encrypt dashboard sessions' })
+    .string({ error: 'NEXTAUTH_SECRET is required to encrypt dashboard sessions' })
     .min(32, 'NEXTAUTH_SECRET must be at least 32 characters'),
   GITHUB_ID: z
-    .string({ required_error: 'GITHUB_ID is required for dashboard GitHub OAuth login' })
+    .string({ error: 'GITHUB_ID is required for dashboard GitHub OAuth login' })
     .min(1, 'GITHUB_ID is required for dashboard GitHub OAuth login'),
   GITHUB_SECRET: z
-    .string({ required_error: 'GITHUB_SECRET is required for dashboard GitHub OAuth login' })
+    .string({ error: 'GITHUB_SECRET is required for dashboard GitHub OAuth login' })
     .min(1, 'GITHUB_SECRET is required for dashboard GitHub OAuth login'),
   /**
    * Comma-separated GitHub logins allowed to sign in to the dashboard.

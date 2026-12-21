@@ -1,10 +1,13 @@
 import type { FindingInput } from '@vouch/types';
+import { addedLinesWithNumbers, newFileLineOfQuotedKey } from '../parsers/diff-lines';
 import { extractAddedNpmDependencies } from '../parsers/manifest-fragments';
 
 export interface PackageRef {
   name: string;
   version: string;
-  ecosystem: 'npm' | 'PyPI';
+  ecosystem: 'npm' | 'PyPI' | 'Maven';
+  /** Line in the manifest that declares it, when known */
+  line?: number;
 }
 
 export interface OsvBatchResponse {
@@ -16,6 +19,10 @@ export interface OsvBatchResponse {
       database_specific?: { severity?: string; cvss_score?: number };
       severity?: Array<{ type: string; score: string }>;
       aliases?: string[];
+      affected?: Array<{
+        package?: { name?: string; ecosystem?: string };
+        ranges?: Array<{ type?: string; events?: Array<{ introduced?: string; fixed?: string }> }>;
+      }>;
     }>;
   }>;
 }
@@ -47,7 +54,7 @@ export function extractNpmPackagesFromPatch(patch: string, filePath = 'package.j
     if (!version) {
       continue;
     }
-    packages.push({ name, version, ecosystem: 'npm' });
+    packages.push({ name, version, ecosystem: 'npm', line: newFileLineOfQuotedKey(patch, name) ?? undefined });
   }
 
   return packages;
@@ -56,11 +63,8 @@ export function extractNpmPackagesFromPatch(patch: string, filePath = 'package.j
 export function extractPyPiPackagesFromRequirementsPatch(patch: string): PackageRef[] {
   const packages: PackageRef[] = [];
 
-  for (const row of patch.split(/\r?\n/)) {
-    if (!row.startsWith('+') || row.startsWith('+++')) {
-      continue;
-    }
-    const line = row.slice(1).trim();
+  for (const added of addedLinesWithNumbers(patch)) {
+    const line = added.text.trim();
     if (!line || line.startsWith('#')) {
       continue;
     }
@@ -72,13 +76,19 @@ export function extractPyPiPackagesFromRequirementsPatch(patch: string): Package
     if (!version) {
       continue;
     }
-    packages.push({ name: match[1], version, ecosystem: 'PyPI' });
+    packages.push({ name: match[1], version, ecosystem: 'PyPI', line: added.line });
   }
 
   return packages;
 }
 
-function mapOsvSeverity(vuln: NonNullable<OsvBatchResponse['results'][0]['vulns']>[0]): 'low' | 'medium' | 'high' | 'critical' {
+type OsvVuln = NonNullable<OsvBatchResponse['results'][0]['vulns']>[0];
+type Severity = 'low' | 'medium' | 'high' | 'critical';
+
+/** Published severity, or null when the advisory does not state one (unknown is not "high"). */
+function mapOsvSeverity(vuln: OsvVuln): Severity | null {
+  // MAL- records are OSV's malicious-package advisories: never a matter of degree.
+  if (vuln.id?.startsWith('MAL-')) return 'critical';
   const cvss = vuln.database_specific?.cvss_score;
   if (typeof cvss === 'number') {
     if (cvss >= 9) return 'critical';
@@ -86,12 +96,49 @@ function mapOsvSeverity(vuln: NonNullable<OsvBatchResponse['results'][0]['vulns'
     if (cvss >= 4) return 'medium';
     return 'low';
   }
-
   const label = vuln.database_specific?.severity?.toLowerCase() ?? '';
   if (label.includes('critical')) return 'critical';
   if (label.includes('high')) return 'high';
   if (label.includes('medium') || label.includes('moderate')) return 'medium';
-  return 'high';
+  if (label.includes('low')) return 'low';
+  return null;
+}
+
+/** Numeric dotted-version comparison; a pre-release sorts before its release. */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string): [number[], string] => {
+    const [core, ...pre] = v.replace(/^v/, '').split('-');
+    return [core.split('.').map((n) => Number.parseInt(n, 10) || 0), pre.join('-')];
+  };
+  const [x, xPre] = split(a);
+  const [y, yPre] = split(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const diff = (x[i] ?? 0) - (y[i] ?? 0);
+    if (diff !== 0) return Math.sign(diff);
+  }
+  if (xPre === yPre) return 0;
+  if (!xPre) return 1;
+  if (!yPre) return -1;
+  return xPre < yPre ? -1 : 1;
+}
+
+/** Lowest version that clears every advisory which publishes a fix, or null. */
+function fixedIn(pkg: PackageRef, vulns: OsvVuln[]): string | null {
+  let target: string | null = null;
+  for (const vuln of vulns) {
+    const fixes = (vuln.affected ?? [])
+      .filter((entry) => entry.package?.name?.toLowerCase() === pkg.name.toLowerCase())
+      .flatMap((entry) => entry.ranges ?? [])
+      .filter((range) => range.type !== 'GIT')
+      .flatMap((range) => range.events ?? [])
+      .map((event) => event.fixed)
+      .filter((fixed): fixed is string => !!fixed && compareVersions(fixed, pkg.version) > 0)
+      .sort(compareVersions);
+    if (fixes.length && (target === null || compareVersions(fixes[0], target) > 0)) {
+      target = fixes[0];
+    }
+  }
+  return target;
 }
 
 function cveId(vuln: NonNullable<OsvBatchResponse['results'][0]['vulns']>[0]): string {
@@ -110,13 +157,17 @@ function toAggregatedOsvFinding(
   pkg: PackageRef & { filePath?: string },
   vulns: NonNullable<OsvBatchResponse['results'][0]['vulns']>
 ): FindingInput {
-  let severity: 'low' | 'medium' | 'high' | 'critical' = 'low';
-  for (const vuln of vulns) {
-    const mapped = mapOsvSeverity(vuln);
-    if (SEVERITY_RANK[mapped] > SEVERITY_RANK[severity]) {
-      severity = mapped;
-    }
-  }
+  const known = vulns.map(mapOsvSeverity).filter((x): x is Severity => x !== null);
+  // With no published severity at all, report it as medium (visible, never blocking) and say so.
+  const severity: Severity = known.length
+    ? known.reduce((max, x) => (SEVERITY_RANK[x] > SEVERITY_RANK[max] ? x : max))
+    : 'medium';
+  const unrated = known.length ? '' : ' No severity is published for these advisories.';
+  const fix = fixedIn(pkg, vulns);
+  const remedy = fix ? `Upgrade to ${fix} or later` : 'Upgrade to a patched version';
+  const malicious = vulns.some((v) => v.id?.startsWith('MAL-'))
+    ? ' This includes a malicious-package advisory: remove it and rotate any credentials it could have read.'
+    : '';
 
   const listed = vulns
     .slice(0, MAX_LISTED_ADVISORIES)
@@ -130,12 +181,51 @@ function toAggregatedOsvFinding(
     severity,
     confidence: 1.0,
     filePath: pkg.filePath ?? 'package.json',
-    lineStart: 1,
-    lineEnd: 1,
+    lineStart: pkg.line ?? 1,
+    lineEnd: pkg.line ?? 1,
     title: `${vulns.length} known ${vulns.length === 1 ? 'vulnerability' : 'vulnerabilities'} in ${pkg.name}@${pkg.version}`,
-    description: `OSV reports ${vulns.length} known ${vulns.length === 1 ? 'advisory' : 'advisories'} affecting ${pkg.name}@${pkg.version}: ${listed}${more}. Upgrade to a patched version — details at https://osv.dev.`,
+    description: `OSV reports ${vulns.length} known ${vulns.length === 1 ? 'advisory' : 'advisories'} affecting ${pkg.name}@${pkg.version}: ${listed}${more}. ${remedy} — details at https://osv.dev.${unrated}${malicious}`,
     codeSnippet: `${pkg.name}@${pkg.version}`,
   };
+}
+
+const OSV_VULN_URL = 'https://api.osv.dev/v1/vulns/';
+const DETAIL_CONCURRENCY = 8;
+
+/**
+ * The batch endpoint returns only advisory ids. Severity, CVE aliases and fixed
+ * versions come from the per-advisory record; a failed lookup leaves them unknown.
+ */
+async function withDetails(
+  vulns: OsvVuln[],
+  fetchImpl: typeof fetch,
+  cache: Map<string, Promise<OsvVuln | null>>
+): Promise<OsvVuln[]> {
+  const load = async (id: string): Promise<OsvVuln | null> => {
+    try {
+      const res = await fetchImpl(OSV_VULN_URL + encodeURIComponent(id));
+      return res.ok ? ((await res.json()) as OsvVuln) : null;
+    } catch {
+      return null;
+    }
+  };
+  const out: OsvVuln[] = [];
+  for (let i = 0; i < vulns.length; i += DETAIL_CONCURRENCY) {
+    out.push(
+      ...(await Promise.all(
+        vulns.slice(i, i + DETAIL_CONCURRENCY).map(async (vuln) => {
+          if (vuln.database_specific || vuln.affected) return vuln;
+          let pending = cache.get(vuln.id);
+          if (!pending) {
+            pending = load(vuln.id);
+            cache.set(vuln.id, pending);
+          }
+          return (await pending) ?? vuln;
+        })
+      ))
+    );
+  }
+  return out;
 }
 
 export async function checkVulnerabilities(
@@ -147,6 +237,7 @@ export async function checkVulnerabilities(
   }
 
   const findings: FindingInput[] = [];
+  const details = new Map<string, Promise<OsvVuln | null>>();
 
   for (let offset = 0; offset < packages.length; offset += BATCH_SIZE) {
     const batch = packages.slice(offset, offset + BATCH_SIZE);
@@ -173,7 +264,7 @@ export async function checkVulnerabilities(
 
     for (let index = 0; index < batch.length; index++) {
       const pkg = batch[index] as PackageRef & { filePath?: string };
-      const vulns = data.results[index]?.vulns ?? [];
+      const vulns = await withDetails(data.results[index]?.vulns ?? [], fetchImpl, details);
 
       if (vulns.length > 0) {
         findings.push(toAggregatedOsvFinding(pkg, vulns));

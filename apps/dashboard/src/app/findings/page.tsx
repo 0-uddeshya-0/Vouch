@@ -17,17 +17,19 @@ export const dynamic = 'force-dynamic';
 
 const SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
 
-export interface FindingsPageProps {
-  searchParams: {
-    status?: string;
-    severity?: string;
-    repo?: string;
-    pr?: string;
-    finding?: string;
-  };
+interface FindingsQuery {
+  status?: string;
+  severity?: string;
+  repo?: string;
+  pr?: string;
+  finding?: string;
 }
 
-function buildWhereClause(searchParams: FindingsPageProps['searchParams']): FindingWhereClause {
+export interface FindingsPageProps {
+  searchParams: Promise<FindingsQuery>;
+}
+
+function buildWhereClause(searchParams: FindingsQuery): FindingWhereClause {
   const where: FindingWhereClause = {};
   const status = searchParams.status ?? 'open';
 
@@ -72,7 +74,8 @@ interface StatCard {
   accent: string;
 }
 
-export default async function FindingsPage({ searchParams }: FindingsPageProps) {
+export default async function FindingsPage(props: FindingsPageProps) {
+  const searchParams = await props.searchParams;
   const session = await getServerSession(authOptions);
   const demo = isDemoMode();
   const where = buildWhereClause(searchParams);
