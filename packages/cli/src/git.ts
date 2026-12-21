@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import type { EngineFile } from '@vouch/core/engine';
 
 function git(args: string[], cwd: string): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  return execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 /** Split a multi-file unified diff into one EngineFile per file. */
@@ -30,11 +30,23 @@ export function parseUnifiedDiff(diff: string): EngineFile[] {
 }
 
 export function diffAgainst(base: string, cwd: string): EngineFile[] {
+  if (base.startsWith('-')) {
+    throw new Error(`Invalid base ref "${base}"`);
+  }
   return parseUnifiedDiff(git(['diff', '--no-color', '--unified=3', '--no-ext-diff', `${base}...HEAD`], cwd));
 }
 
 export function repoPaths(cwd: string): string[] {
-  return git(['ls-files'], cwd).split('\n').filter(Boolean);
+  return git(['ls-files', '--full-name', ':/'], cwd).split('\n').filter(Boolean);
+}
+
+/** File content at `ref`, or null when it does not exist there. */
+export function showAt(ref: string, path: string, cwd: string): string | null {
+  try {
+    return git(['show', `${ref}:${path}`], cwd);
+  } catch {
+    return null;
+  }
 }
 
 /** Best-effort default base: the upstream default branch, else main/master. */

@@ -17,6 +17,7 @@ import {
   analyzeDeclaredDependencies,
   analyzeDependencyQuality,
 } from '../analyzers/quality-analyzer';
+import { applyDecisions, type Decision } from '../config/decisions';
 import { DEFAULT_REPO_CONFIG, type RepoConfig } from '../config/repo-config';
 import {
   extractPackageName,
@@ -47,6 +48,8 @@ export interface AnalyzePullRequestInput {
   repoPaths?: readonly string[];
   config?: RepoConfig;
   registry: RegistryClient;
+  /** Reviewed suppressions, read from the target branch (see config/decisions.ts). */
+  decisions?: readonly Decision[];
   /** Query OSV for vulnerable versions of added dependencies. Default true. */
   osv?: boolean;
   fetchImpl?: typeof fetch;
@@ -55,6 +58,8 @@ export interface AnalyzePullRequestInput {
 export interface AnalyzePullRequestResult {
   findings: FindingInput[];
   importedPackages: string[];
+  /** Findings hidden by a reviewed decision */
+  suppressed: Array<{ finding: FindingInput; decision: Decision }>;
   qualityFindingsCount: number;
   /** Set when the OSV query failed; analysis continues without CVE findings. */
   osvError?: string;
@@ -252,8 +257,20 @@ export async function analyzePullRequest(
     }
   }
 
+  // "Unused" on a package that does not exist is noise: the hallucination already says to remove it.
+  const missing = new Set(
+    findings.filter((f) => f.type === 'hallucination').map((f) => f.codeSnippet)
+  );
+  const deduped = findings.filter((f) => !(f.type === 'anti-pattern' && f.codeSnippet && missing.has(f.codeSnippet)));
+
+  const { kept, suppressed } = applyDecisions(
+    deduped.filter((f) => !(f.ruleId && config.rules[f.ruleId] === 'off')),
+    input.decisions ?? []
+  );
+
   return {
-    findings: findings.filter((f) => !(f.ruleId && config.rules[f.ruleId] === 'off')),
+    findings: kept,
+    suppressed,
     importedPackages,
     qualityFindingsCount: quality.length,
     osvError,

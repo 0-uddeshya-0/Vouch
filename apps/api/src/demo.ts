@@ -104,92 +104,18 @@ async function main(): Promise<void> {
   const seedDb = !process.argv.includes('--no-db');
 
   const core = await import('@vouch/core');
-  const {
-    scanForSecrets,
-    entropyScanner,
-    createNpmAnalyzer,
-    createPypiAnalyzer,
-    RegistryClient,
-    extractTypeScriptImports,
-    extractPythonImports,
-    extractPackageName,
-    extractTopLevelModule,
-    isNodeBuiltin,
-    isPythonStandardLibrary,
-    analyzeDependencyQuality,
-    collectManifestPackages,
-    checkVulnerabilities,
-    formatPRComment,
-    buildCheckRunPresentation,
-    DEFAULT_REPO_CONFIG,
-  } = core;
+  const { analyzePullRequest, RegistryClient, formatPRComment, buildCheckRunPresentation } = core;
 
   console.log(`\n${BOLD}Vouch demo${RESET} — analyzing a fixture AI-generated PR`);
   console.log(`${DIM}Repo ${DEMO_REPO} · PR #${DEMO_PR_NUMBER} · ${DEMO_FILES.length} files changed${RESET}\n`);
-  console.log(`${DIM}Running deterministic pipeline: secrets → registries (live npm/PyPI) → slop detector → OSV CVE scan${RESET}\n`);
+  console.log(`${DIM}Running the same engine as the GitHub App (live npm/PyPI and OSV)${RESET}\n`);
 
-  const registry = new RegistryClient();
-  const npmAnalyzer = createNpmAnalyzer(registry, DEFAULT_REPO_CONFIG);
-  const pypiAnalyzer = createPypiAnalyzer(registry);
-
-  type Finding = Awaited<ReturnType<typeof npmAnalyzer.analyzePackageJson>>['findings'][number];
-  const findings: Finding[] = [];
-
-  // 1. Per-file pass (same checks the worker runs)
-  for (const file of DEMO_FILES) {
-    findings.push(...scanForSecrets(file.patch, file.filename));
-    findings.push(...entropyScanner.scan(file.patch, file.filename));
-
-    if (file.filename.endsWith('package.json')) {
-      const result = await npmAnalyzer.analyzePackageJson(file.patch, file.filename);
-      findings.push(...result.findings);
-    } else if (/\.(ts|tsx|js|jsx)$/.test(file.filename)) {
-      for (const imp of extractTypeScriptImports(file.patch, file.filename)) {
-        const pkg = extractPackageName(imp.source);
-        if (pkg && !isNodeBuiltin(pkg)) {
-          const finding = await npmAnalyzer.analyzeImportStatement(pkg, file.filename, imp.line, imp.source);
-          if (finding) findings.push(finding);
-        }
-      }
-    } else if (file.filename.endsWith('.py')) {
-      for (const imp of extractPythonImports(file.patch)) {
-        const mod = extractTopLevelModule(imp.module);
-        if (mod && !isPythonStandardLibrary(mod)) {
-          const finding = await pypiAnalyzer.analyzeImportStatement(mod, file.filename, imp.line, imp.name);
-          if (finding) findings.push(finding);
-        }
-      }
-    }
-  }
-
-  // 2. Slop detector with PR-wide import context
-  const importedPackages: string[] = [];
-  for (const file of DEMO_FILES) {
-    if (/\.(ts|tsx|js|jsx)$/.test(file.filename)) {
-      for (const imp of extractTypeScriptImports(file.patch, file.filename)) {
-        const pkg = extractPackageName(imp.source);
-        if (pkg && !isNodeBuiltin(pkg)) importedPackages.push(pkg);
-      }
-    }
-  }
-  const manifest = DEMO_FILES.find((f) => f.filename.endsWith('package.json'));
-  if (manifest) {
-    findings.push(
-      ...analyzeDependencyQuality({
-        packageJsonPatch: manifest.patch,
-        filePath: manifest.filename,
-        importedPackages,
-        repoConfig: DEFAULT_REPO_CONFIG,
-      })
-    );
-  }
-
-  // 3. OSV CVE scan (live)
-  try {
-    const packages = collectManifestPackages(DEMO_FILES.map((f) => ({ filename: f.filename, patch: f.patch })));
-    findings.push(...(await checkVulnerabilities(packages)));
-  } catch (error) {
-    console.warn(`${YELLOW}OSV scan skipped (network?):${RESET}`, error instanceof Error ? error.message : error);
+  const { findings, osvError } = await analyzePullRequest({
+    files: DEMO_FILES,
+    registry: new RegistryClient(),
+  });
+  if (osvError) {
+    console.warn(`${YELLOW}OSV scan skipped (network?):${RESET}`, osvError);
   }
 
   // ── Report ────────────────────────────────────────────────────────────────
@@ -284,6 +210,7 @@ async function main(): Promise<void> {
     await prisma.finding.createMany({
       data: findings.map((f) => ({
         analysisId: analysis.id,
+        ruleId: f.ruleId,
         type: f.type,
         severity: f.severity,
         confidence: f.confidence,

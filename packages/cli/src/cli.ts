@@ -12,7 +12,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
+  DECISIONS_PATH,
   RegistryClient,
+  parseDecisions,
   analyzePullRequest,
   checkVulnerabilities,
   evaluateMaintainerGate,
@@ -21,36 +23,34 @@ import {
   resolveRepoConfig,
   type RepoConfig,
 } from '@vouch/core/engine';
-import { defaultBase, diffAgainst, repoPaths } from './git';
+import { defaultBase, diffAgainst, repoPaths, showAt } from './git';
 import { renderText, severityAtLeast } from './report';
 import { toSarif } from './sarif';
-import {
-  componentsFromPackageLock,
-  componentsFromRequirements,
-  toCycloneDx,
-  type Component,
-} from './sbom';
+import { collectComponents, SUPPORTED_FILES, type Collected } from './lockfiles';
+import { toCycloneDx } from './sbom';
 
 const VERSION = '0.1.0';
 
 const HELP = `vouch ${VERSION}
 
 Usage:
-  vouch review [--base <ref>] [--format text|json|sarif] [--fail-on blocking|never] [--no-osv]
+  vouch review [--base <ref>] [--format text|json|sarif] [--fail-on blocking|never] [--no-osv] [--local-config]
       Analyse the diff between <ref> and HEAD (default: the repo's default branch).
   vouch scan [dir] [--sbom <file>] [--fail-on low|medium|high|critical|never]
-      Read package-lock.json / pinned requirements.txt, check every component against OSV.
+      Read every lockfile under dir (npm, pnpm, yarn, pip pins, poetry, uv, pom.xml) and check OSV.
   vouch sbom [dir] [-o <file>]
       Write a CycloneDX 1.5 SBOM (importable into Dependency-Track).
 
-Config: vouch.json in the working directory (same file the GitHub App reads).
+Config: vouch.json and .vouch/decisions.json are read from the BASE ref (--local-config: working tree).
 Exit codes: 0 clean, 1 findings at or above the threshold, 2 error.`;
 
-function loadConfig(cwd: string): RepoConfig {
+type ReadFile = (path: string) => string | null;
+
+function loadConfig(read: ReadFile): RepoConfig {
   for (const name of ['vouch.json', '.vouchrc.json']) {
-    const file = join(cwd, name);
-    if (existsSync(file)) {
-      const parsed = repoConfigFileSchema.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+    const raw = read(name);
+    if (raw !== null) {
+      const parsed = repoConfigFileSchema.safeParse(JSON.parse(raw));
       if (!parsed.success) {
         throw new Error(`${name} is invalid: ${parsed.error.issues.map((i) => i.message).join('; ')}`);
       }
@@ -73,17 +73,20 @@ function trackedFetch(): { fetchImpl: typeof fetch; failures: () => number } {
   return { fetchImpl, failures: () => failed };
 }
 
-function collectComponents(dir: string): Component[] {
-  const out: Component[] = [];
-  const lock = join(dir, 'package-lock.json');
-  if (existsSync(lock)) {
-    out.push(...componentsFromPackageLock(readFileSync(lock, 'utf8')));
+/** Components under `dir`, or null (with the reason printed) when the result would be misleading. */
+function load(dir: string): Collected | null {
+  const found = collectComponents(dir);
+  for (const error of found.errors) {
+    console.error(`error: could not parse ${error}`);
   }
-  const req = join(dir, 'requirements.txt');
-  if (existsSync(req)) {
-    out.push(...componentsFromRequirements(readFileSync(req, 'utf8')));
+  if (found.errors.length) {
+    return null;
   }
-  return out;
+  if (found.components.length === 0) {
+    console.error(`No components found under ${dir}. Supported files: ${SUPPORTED_FILES.join(', ')}`);
+    return null;
+  }
+  return found;
 }
 
 async function review(argv: string[]): Promise<number> {
@@ -94,16 +97,27 @@ async function review(argv: string[]): Promise<number> {
       format: { type: 'string', default: 'text' },
       'fail-on': { type: 'string', default: 'blocking' },
       'no-osv': { type: 'boolean', default: false },
+      'local-config': { type: 'boolean', default: false },
     },
   });
   const cwd = process.cwd();
-  const config = loadConfig(cwd);
-  const files = diffAgainst(values.base ?? defaultBase(cwd), cwd);
+  const base = values.base ?? defaultBase(cwd);
+  const files = diffAgainst(base, cwd);
+  // Policy comes from the base branch, so a pull request cannot relax its own review.
+  const read: ReadFile = values['local-config']
+    ? (path) => (existsSync(join(cwd, path)) ? readFileSync(join(cwd, path), 'utf8') : null)
+    : (path) => showAt(base, path, cwd);
+  const config = loadConfig(read);
+  const decisions = parseDecisions(read(DECISIONS_PATH));
+  if (decisions.error) {
+    console.error(`warning: ignoring invalid ${DECISIONS_PATH}: ${decisions.error}`);
+  }
   const osv = trackedFetch();
   const result = await analyzePullRequest({
     files,
     repoPaths: repoPaths(cwd),
     config,
+    decisions: decisions.decisions,
     registry: new RegistryClient(),
     osv: !values['no-osv'],
     fetchImpl: osv.fetchImpl,
@@ -120,11 +134,14 @@ async function review(argv: string[]): Promise<number> {
       });
 
   if (values.format === 'json') {
-    console.log(JSON.stringify({ findings: result.findings, gate }, null, 2));
+    console.log(JSON.stringify({ findings: result.findings, suppressed: result.suppressed, gate }, null, 2));
   } else if (values.format === 'sarif') {
     console.log(JSON.stringify(toSarif(result.findings, VERSION), null, 2));
   } else {
     console.log(renderText(result.findings, gate));
+    for (const { finding, decision } of result.suppressed) {
+      console.log(`suppressed: ${finding.ruleId} ${finding.filePath}:${finding.lineStart} - ${decision.reason}`);
+    }
   }
   if (result.osvError || osv.failures() > 0) {
     console.error('warning: OSV vulnerability lookup was incomplete; known-CVE coverage is partial for this run.');
@@ -144,11 +161,11 @@ async function scan(argv: string[]): Promise<number> {
     },
   });
   const dir = resolve(positionals[0] ?? '.');
-  const components = collectComponents(dir);
-  if (components.length === 0) {
-    console.error('No package-lock.json or pinned requirements.txt found in ' + dir);
+  const found = load(dir);
+  if (!found) {
     return 2;
   }
+  const { components } = found;
   if (values.sbom) {
     writeFileSync(values.sbom, JSON.stringify(toCycloneDx(components, basename(dir), VERSION), null, 2));
   }
@@ -163,11 +180,11 @@ async function scan(argv: string[]): Promise<number> {
   } else if (values.format === 'sarif') {
     console.log(JSON.stringify(toSarif(findings, VERSION), null, 2));
   } else {
-    console.log(`${components.length} components checked.`);
+    console.log(`${components.length} components from ${found.files.join(', ')} checked.`);
     console.log(renderText(findings));
   }
   if (osv.failures() > 0) {
-    console.error(`error: ${osv.failures()} OSV batch request(s) failed; results are incomplete.`);
+    console.error(`error: ${osv.failures()} OSV request(s) failed; results are incomplete.`);
     return 2;
   }
   const threshold = values['fail-on'] as string;
@@ -181,11 +198,11 @@ function sbom(argv: string[]): number {
     options: { output: { type: 'string', short: 'o' } },
   });
   const dir = resolve(positionals[0] ?? '.');
-  const components = collectComponents(dir);
-  if (components.length === 0) {
-    console.error('No package-lock.json or pinned requirements.txt found in ' + dir);
+  const found = load(dir);
+  if (!found) {
     return 2;
   }
+  const { components } = found;
   const doc = JSON.stringify(toCycloneDx(components, basename(dir), VERSION), null, 2);
   if (values.output) {
     writeFileSync(values.output, doc);

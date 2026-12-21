@@ -21,6 +21,10 @@ export function renderText(findings: readonly FindingInput[], gate?: GateResult)
     const rule = f.ruleId ?? f.type;
     lines.push(`  ${f.severity.toUpperCase().padEnd(8)} ${rule.padEnd(26)} ${f.filePath}:${f.lineStart}  (confidence ${f.confidence.toFixed(2)})`);
     lines.push(`           ${f.title}`);
+    const upgrade = f.ruleId === 'vuln.osv' ? /Upgrade to \S+ or later/.exec(f.description)?.[0] : undefined;
+    if (upgrade) {
+      lines.push(`           ${upgrade}`);
+    }
   }
   return lines.join('\n');
 }

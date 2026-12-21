@@ -68,7 +68,7 @@ describe('comment-formatter', () => {
     const body = markdown as string;
 
     expect(body).toContain('### 🚨 Security & Hallucinations');
-    expect(body).toContain('### 🧹 Dependency Quality');
+    expect(body).toContain('### 🧹 Quality & CI hygiene');
     expect(body).toContain('| Package/File | Type | Reason | Details |');
     expect(body).toContain('[View Details](http://localhost:3002/findings?pr=123');
     expect(body).toContain('> [!CAUTION]');

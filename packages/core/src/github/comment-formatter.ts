@@ -34,6 +34,8 @@ export interface CommentMeta {
   prNumber?: number;
   dashboardBaseUrl?: string;
   gate?: GateResult;
+  /** Findings hidden by .vouch/decisions.json; disclosed, never silently dropped */
+  suppressedCount?: number;
 }
 
 export type FindingCategory = 'security' | 'quality';
@@ -140,6 +142,14 @@ function renderFindingsTable(
     ...buildTableRows(findings, meta),
   ];
   return lines.join('\n');
+}
+
+/** Replaces an earlier Vouch comment once a PR has nothing left to report. */
+export function formatResolvedComment(): string {
+  return `${VOUCH_COMMENT_MARKER}
+## Vouch Analysis
+
+✅ Everything Vouch reported earlier on this pull request is resolved.`;
 }
 
 function renderTransparencyFooter(meta: CommentMeta): string {
@@ -255,21 +265,28 @@ export function formatPRComment(
   }
 
   if (quality.length > 0) {
-    lines.push('> [!NOTE]', '> Dependency quality suggestions are advisory and do not block merge on their own.', '');
+    lines.push('> [!NOTE]', '> Quality and CI suggestions are advisory and do not block merge on their own.', '');
   }
 
-  lines.push('### 🧹 Dependency Quality', '');
+  lines.push('### 🧹 Quality & CI hygiene', '');
 
   if (quality.length > 0) {
     lines.push(renderFindingsTable(quality, meta), '');
   } else {
-    lines.push('_No dependency quality suggestions._', '');
+    lines.push('_No quality suggestions._', '');
   }
 
   if (truncated) {
     lines.push(
       `> [!NOTE]`,
       `> ...and **${remaining}** more finding${remaining === 1 ? '' : 's'}. [View the full report on the Vouch Dashboard](${dashboardUrl}/findings${meta.prNumber !== undefined ? `?pr=${meta.prNumber}` : ''}).`,
+      ''
+    );
+  }
+
+  if (meta.suppressedCount) {
+    lines.push(
+      `_${meta.suppressedCount} finding${meta.suppressedCount === 1 ? '' : 's'} hidden by reviewed decisions in \`.vouch/decisions.json\`._`,
       ''
     );
   }

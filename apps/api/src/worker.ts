@@ -15,6 +15,8 @@ import {
   getInstallationOctokit,
   auditLogger,
   fetchRepoConfig,
+  fetchDecisions,
+  formatResolvedComment,
   evaluateMaintainerGate,
   VOUCH_COMMENT_MARKER,
 } from '@vouch/core';
@@ -101,10 +103,12 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
     });
     checkRunId = checkRun.id;
 
-    const { data: files } = await octokit.pulls.listFiles({
+    // Paginate: a single page is only 30 files, which silently skipped the rest of large PRs.
+    const files = await octokit.paginate(octokit.pulls.listFiles, {
       owner,
       repo,
       pull_number: prNumber,
+      per_page: 100,
     });
 
     const prFiles = files
@@ -118,6 +122,8 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
       repoPaths: await listRepoPaths(octokit, owner, repo, commitSha),
       config: repoConfig,
       registry: registryClient,
+      // Read from the default branch so a PR cannot mute its own findings.
+      decisions: await fetchDecisions(octokit, owner, repo, defaultBranch),
     });
     if (analysis.osvError) {
       console.error('[Worker] OSV scan failed, continuing:', analysis.osvError);
@@ -146,6 +152,7 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
       prisma.finding.createMany({
         data: allFindings.map((finding) => ({
           analysisId,
+          ruleId: finding.ruleId,
           type: finding.type,
           severity: finding.severity,
           confidence: finding.confidence,
@@ -213,11 +220,18 @@ const worker = new Worker<AnalysisJob>('pr-analysis', async (job) => {
       prNumber,
       dashboardBaseUrl: env.VOUCH_DASHBOARD_URL,
       gate,
+      suppressedCount: analysis.suppressed.length,
     });
 
-    if (comment) {
-      await upsertVouchComment(octokit, owner, repo, prNumber, comment);
-    }
+    // A clean PR gets no new comment, but a stale one must not keep claiming problems.
+    await upsertVouchComment(
+      octokit,
+      owner,
+      repo,
+      prNumber,
+      comment ?? formatResolvedComment(),
+      { createIfMissing: comment !== null }
+    );
 
     auditLogger.log('analysis_completed', {
       analysisId,
@@ -284,7 +298,8 @@ async function upsertVouchComment(
   owner: string,
   repo: string,
   prNumber: number,
-  body: string
+  body: string,
+  { createIfMissing }: { createIfMissing: boolean }
 ): Promise<void> {
   const { data: comments } = await octokit.issues.listComments({
     owner,
@@ -302,7 +317,7 @@ async function upsertVouchComment(
       comment_id: existing.id,
       body,
     });
-  } else {
+  } else if (createIfMissing) {
     await octokit.issues.createComment({
       owner,
       repo,

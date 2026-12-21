@@ -31,7 +31,7 @@ export function componentsFromRequirements(text: string, source = 'requirements.
   return dedupe(out);
 }
 
-function dedupe(list: Component[]): Component[] {
+export function dedupe(list: Component[]): Component[] {
   const seen = new Set<string>();
   return list.filter((c) => {
     const key = `${c.ecosystem}:${c.name}@${c.version}`;
@@ -40,6 +40,9 @@ function dedupe(list: Component[]): Component[] {
 }
 
 export function purl(c: PackageRef): string {
+  if (c.ecosystem === 'Maven') {
+    return `pkg:maven/${c.name.replace(':', '/')}@${c.version}`;
+  }
   const type = c.ecosystem === 'npm' ? 'npm' : 'pypi';
   const name = c.ecosystem === 'npm' ? c.name.replace(/^@/, '%40') : c.name;
   return `pkg:${type}/${name}@${c.version}`;

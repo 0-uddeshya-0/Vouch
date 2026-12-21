@@ -1,6 +1,7 @@
 import type { Octokit } from '@octokit/rest';
 import { z } from 'zod';
 import { extractPackageName } from '../parsers/module-utils';
+import { DECISIONS_PATH, parseDecisions, type Decision } from './decisions';
 
 export const CONFIG_FILENAMES = ['vouch.json', '.vouchrc.json'] as const;
 
@@ -13,7 +14,7 @@ export const repoConfigFileSchema = z.object({
   requireTests: z.boolean().optional(),
   requireLinkedIssue: z.boolean().optional(),
   /** Per-rule switches, e.g. { "secret.entropy": "off" }. Unknown rule ids are ignored. */
-  rules: z.record(z.enum(['off'])).optional(),
+  rules: z.record(z.string(), z.enum(['off'])).optional(),
 });
 
 export type RepoConfigFile = z.infer<typeof repoConfigFileSchema>;
@@ -196,6 +197,31 @@ export async function fetchRepoConfig(
   const defaults = { ...DEFAULT_REPO_CONFIG };
   setCachedConfig(key, defaults);
   return defaults;
+}
+
+/** Reviewed suppressions from `ref` (pass the target branch, never the PR head). */
+export async function fetchDecisions(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  ref: string
+): Promise<Decision[]> {
+  try {
+    const { data } = await octokit.repos.getContent({ owner, repo, path: DECISIONS_PATH, ref });
+    if (Array.isArray(data) || !('content' in data)) {
+      return [];
+    }
+    const { decisions, error } = parseDecisions(decodeGitHubContent(data));
+    if (error) {
+      console.error(`[Vouch] ignoring invalid ${DECISIONS_PATH} in ${owner}/${repo}: ${error}`);
+    }
+    return decisions;
+  } catch (error: unknown) {
+    if ((error as { status?: number })?.status === 404) {
+      return [];
+    }
+    throw error;
+  }
 }
 
 /** @internal — reset in-memory cache (tests only) */

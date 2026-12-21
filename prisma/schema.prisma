@@ -66,7 +66,8 @@ model Analysis {
 model Finding {
   id              String   @id @default(uuid())
   analysisId      String
-  type            String // hallucination, security, anti-pattern
+  ruleId          String? // stable rule id, e.g. hallucination.npm; null for rows from before it existed
+  type            String // hallucination, security, anti-pattern, ci-config
   severity        String // critical, high, medium, low
   confidence      Float // 0.0 - 1.0
 

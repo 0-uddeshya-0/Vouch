@@ -14,3 +14,5 @@ export type { RepoConfig } from './config/repo-config';
 export { RegistryClient } from './parsers/registry-client';
 export { checkVulnerabilities } from './analyzers/osv-scanner';
 export type { PackageRef } from './analyzers/osv-scanner';
+export { applyDecisions, parseDecisions, DECISIONS_PATH } from './config/decisions';
+export type { Decision } from './config/decisions';
