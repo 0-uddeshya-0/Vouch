@@ -19,14 +19,21 @@
     "clean": "turbo run clean && rm -rf node_modules"
   },
   "devDependencies": {
-    "@prisma/client": "^5.10.0",
-    "prisma": "^5.10.0",
-    "turbo": "^1.13.0",
-    "typescript": "^5.4.0"
+    "@prisma/client": "^5.22.0",
+    "prisma": "^5.22.0",
+    "turbo": "^2.11.17",
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": ">=20.0.0",
     "pnpm": ">=9.0.0"
   },
-  "packageManager": "pnpm@9.15.4"
+  "packageManager": "pnpm@9.15.4",
+  "pnpm": {
+    "overrides": {
+      "light-my-request>cookie": "^1.0.2",
+      "next>postcss": "^8.5.23",
+      "semver@>=7.0.0 <7.8.6": "^7.8.6"
+    }
+  }
 }
