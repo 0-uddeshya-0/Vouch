@@ -6,6 +6,10 @@ module.exports = {
   testMatch: ['**/__tests__/**/*.test.ts'],
   moduleFileExtensions: ['ts', 'js', 'json'],
   clearMocks: true,
+  // tree-sitter's native addon misbehaves when a second test file loads it in the
+  // same process (rootNode comes back undefined), so give every file a fresh worker.
+  maxWorkers: 2,
+  workerIdleMemoryLimit: '1MB',
   setupFiles: ['<rootDir>/jest.env.cjs'],
   moduleNameMapper: {
     '^@vouch/types$': '<rootDir>/../types/src/index.ts',
