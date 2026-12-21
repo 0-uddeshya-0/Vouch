@@ -6,18 +6,26 @@ branding:
   color: green
 
 inputs:
+  command:
+    description: 'review = check the pull request diff; scan = check every lockfile against OSV (use on a schedule).'
+    required: false
+    default: 'review'
   base:
-    description: 'Git ref to diff against. Defaults to the pull request base branch.'
+    description: 'review: git ref to diff against. Defaults to the pull request base commit.'
     required: false
     default: ''
+  directory:
+    description: 'scan: directory to search for lockfiles, relative to the workspace.'
+    required: false
+    default: '.'
   format:
-    description: 'Report format: text, json or sarif.'
+    description: 'Report format for the job log: text, json or sarif.'
     required: false
     default: 'text'
   fail-on:
-    description: 'blocking = fail when a proof-tier finding exists; never = report only.'
+    description: 'review: blocking or never. scan: low, medium, high, critical or never. Empty = the command default (blocking / high).'
     required: false
-    default: 'blocking'
+    default: ''
   sarif-file:
     description: 'When set, also write a SARIF 2.1.0 report to this path (for upload-sarif).'
     required: false
@@ -39,16 +47,26 @@ runs:
     - name: Run Vouch
       shell: bash
       env:
+        VOUCH_COMMAND: ${{ inputs.command }}
         VOUCH_BASE: ${{ inputs.base }}
+        VOUCH_DIRECTORY: ${{ inputs.directory }}
         VOUCH_FORMAT: ${{ inputs.format }}
         VOUCH_FAIL_ON: ${{ inputs.fail-on }}
         VOUCH_SARIF_FILE: ${{ inputs.sarif-file }}
         VOUCH_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        VOUCH_CLI: ${{ github.action_path }}/packages/cli/dist/cli.js
       run: |
-        BASE="${VOUCH_BASE:-$VOUCH_PR_BASE}"
-        ARGS=(review --format "$VOUCH_FORMAT" --fail-on "$VOUCH_FAIL_ON")
-        if [ -n "$BASE" ]; then ARGS+=(--base "$BASE"); fi
+        case "$VOUCH_COMMAND" in
+          review)
+            BASE="${VOUCH_BASE:-$VOUCH_PR_BASE}"
+            ARGS=(review)
+            if [ -n "$BASE" ]; then ARGS+=(--base "$BASE"); fi ;;
+          scan) ARGS=(scan "$VOUCH_DIRECTORY") ;;
+          *) echo "::error::command must be review or scan"; exit 2 ;;
+        esac
         if [ -n "$VOUCH_SARIF_FILE" ]; then
-          node "${{ github.action_path }}/packages/cli/dist/cli.js" review --format sarif --fail-on never ${BASE:+--base "$BASE"} > "$VOUCH_SARIF_FILE"
+          # Report-only pass; the gating pass below sets the job result.
+          node "$VOUCH_CLI" "${ARGS[@]}" --format sarif --fail-on never > "$VOUCH_SARIF_FILE" || exit $?
         fi
-        node "${{ github.action_path }}/packages/cli/dist/cli.js" "${ARGS[@]}"
+        if [ -n "$VOUCH_FAIL_ON" ]; then ARGS+=(--fail-on "$VOUCH_FAIL_ON"); fi
+        node "$VOUCH_CLI" "${ARGS[@]}" --format "$VOUCH_FORMAT"

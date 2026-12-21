@@ -76,20 +76,24 @@ export function pypiSignals(info, now) {
   return out;
 }
 
-/** OSV vulns for a package name -> signals. MAL- ids are OSV malicious-package advisories. */
-export function osvSignals(vulns) {
-  if (!vulns.length) {
-    return [signal('ok', 'No known advisories in OSV')];
-  }
-  const malicious = vulns.filter((v) => v.id.startsWith('MAL-'));
+/**
+ * OSV results -> signals. `all` is every advisory ever filed for the name (used
+ * for MAL- malicious-package ids); `current` is those affecting the latest version.
+ */
+export function osvSignals(all, current, version) {
   const out = [];
+  const malicious = all.filter((v) => v.id.startsWith('MAL-'));
   if (malicious.length) {
     out.push(signal('warn', `Malicious-package advisory: ${malicious.map((v) => v.id).join(', ')}`));
   }
-  const other = vulns.length - malicious.length;
-  if (other > 0) {
-    out.push(signal('note', `${other} known advisor${other === 1 ? 'y' : 'ies'} in OSV (some may be fixed in the latest version)`));
-  }
+  const open = current.filter((v) => !v.id.startsWith('MAL-')).length;
+  const past = all.length - malicious.length - open;
+  const history = past > 0 ? ` (${past} affect${past === 1 ? 's' : ''} other versions)` : '';
+  out.push(
+    open > 0
+      ? signal('warn', `${open} known advisor${open === 1 ? 'y affects' : 'ies affect'} the latest version ${version}${history}`)
+      : signal('ok', `No known advisories affect the latest version ${version}${history}`)
+  );
   return out;
 }
 

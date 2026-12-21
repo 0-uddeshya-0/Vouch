@@ -1,0 +1,34 @@
+# Vouch checks itself with its own Action, so every change to action.yml or the
+# CLI is exercised on a real runner before it can be released.
+name: Vouch (self-check)
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: ./
+        with:
+          sarif-file: vouch.sarif
+
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./
+        with:
+          command: scan
+          # Report-only on pull requests; the daily run fails on high and critical.
+          fail-on: ${{ github.event_name == 'schedule' && 'high' || 'never' }}

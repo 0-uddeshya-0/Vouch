@@ -40,6 +40,12 @@ jobs:
       - name: Test @vouch/core
         run: pnpm --filter @vouch/core test
 
+      - name: Test @vouch/api (webhook path)
+        run: pnpm --filter @vouch/api test
+
+      - name: Typecheck
+        run: pnpm --filter @vouch/api --filter @vouch/core --filter @vouch/cli --filter @vouch/dashboard exec tsc --noEmit
+
       - name: Test @vouch/cli
         run: pnpm --filter @vouch/cli test
 

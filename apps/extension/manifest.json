@@ -8,9 +8,9 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.npmjs.com/package/*",
-        "https://pypi.org/project/*",
-        "https://github.com/*/*/pull/*"
+        "https://www.npmjs.com/*",
+        "https://pypi.org/*",
+        "https://github.com/*"
       ],
       "js": ["src/content.js"],
       "run_at": "document_idle"
