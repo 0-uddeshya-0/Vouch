@@ -3,7 +3,8 @@ import { analyzePullRequest } from '../engine/analyze-pull-request';
 import type { RegistryClient } from '../parsers/registry-client';
 
 const nothingExists = {
-  getNpmPackage: async (name: string) => ({ name, exists: false, verified: true }),
+  // Only the workspace import is unknown to npm; an unknown package would mask its "unused" finding.
+  getNpmPackage: async (name: string) => ({ name, exists: !name.startsWith('@acme/'), verified: true }),
   getPypiPackage: async (name: string) => ({ name, exists: false, verified: true }),
 } as unknown as RegistryClient;
 
