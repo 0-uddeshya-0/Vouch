@@ -1,0 +1,10 @@
+{
+  "name": "verify-tmp",
+  "private": true,
+  "dependencies": {
+    "lodash": "4.17.15",
+    "next": "15.5.31",
+    "typescript": "5.9.3",
+    "react-native-quantum-sort-zz9": "^1.0.0"
+  }
+}
