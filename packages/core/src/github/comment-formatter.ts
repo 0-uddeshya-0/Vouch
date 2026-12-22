@@ -36,6 +36,8 @@ export interface CommentMeta {
   gate?: GateResult;
   /** Findings hidden by .vouch/decisions.json; disclosed, never silently dropped */
   suppressedCount?: number;
+  /** What could not be checked; a result with any entry is never reported as clean. */
+  unchecked?: readonly string[];
 }
 
 export type FindingCategory = 'security' | 'quality';
@@ -230,7 +232,8 @@ export function formatPRComment(
   findings: FormattedFinding[],
   meta: CommentMeta
 ): string | null {
-  if (findings.length === 0 && (!meta.gate || meta.gate.verdict === 'pass')) {
+  const nothingToSay = !meta.unchecked?.length && !meta.suppressedCount;
+  if (findings.length === 0 && nothingToSay && (!meta.gate || meta.gate.verdict === 'pass')) {
     return null;
   }
 
@@ -254,6 +257,10 @@ export function formatPRComment(
     lines.push('> [!CAUTION]', '> Critical security or hallucination issues require attention before merge.', '');
   } else if (security.length > 0) {
     lines.push('> [!WARNING]', '> Security or hallucination findings were detected in this pull request.', '');
+  }
+
+  if (meta.unchecked?.length) {
+    lines.push('> [!IMPORTANT]', '> Not everything was checked:', ...meta.unchecked.slice(0, 10).map((u) => `> - ${u}`), '');
   }
 
   lines.push('### 🚨 Security & Hallucinations', '');
@@ -304,6 +311,26 @@ export interface CheckRunPresentation {
 }
 
 export function buildCheckRunPresentation(
+  findings: FormattedFinding[],
+  meta: Pick<CommentMeta, 'model' | 'analysisId' | 'gate' | 'unchecked' | 'suppressedCount'>
+): CheckRunPresentation {
+  const result = presentFindings(findings, meta);
+  const notes = [
+    ...(meta.unchecked ?? []).map((u) => `Not checked: ${u}`),
+    ...(meta.suppressedCount ? [`${meta.suppressedCount} finding(s) hidden by reviewed decisions.`] : []),
+  ];
+  if (notes.length === 0) {
+    return result;
+  }
+  const partial = !!meta.unchecked?.length && result.conclusion === 'success';
+  return {
+    ...result,
+    ...(partial && { title: 'Vouch could not check everything', conclusion: 'neutral' as const }),
+    text: [result.text, '', ...notes.slice(0, 12)].join('\n'),
+  };
+}
+
+function presentFindings(
   findings: FormattedFinding[],
   meta: Pick<CommentMeta, 'model' | 'analysisId' | 'gate'>
 ): CheckRunPresentation {

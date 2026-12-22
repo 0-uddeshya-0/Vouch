@@ -21,7 +21,7 @@ describe('osv-scanner', () => {
 
     const packages = extractNpmPackagesFromPatch(patch, 'package.json');
     expect(packages).toEqual([
-      { name: 'lodash', version: '4.17.15', ecosystem: 'npm', line: 3 },
+      { name: 'lodash', version: '4.17.15', pinned: false, ecosystem: 'npm', line: 3 },
     ]);
   });
 

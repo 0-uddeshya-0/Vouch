@@ -28,8 +28,10 @@ import {
   isPythonStandardLibrary,
 } from '../parsers/dependency-parser';
 import { extractAddedNpmDependencies } from '../parsers/manifest-fragments';
+import { addedLinesWithNumbers } from '../parsers/diff-lines';
 import { collectFirstPartyPythonModules } from '../parsers/first-party';
-import { parseAddedPyprojectDeps } from '../parsers/pyproject';
+import { addedLinesPatch, packageJsonDependencyPatch } from '../parsers/manifest-diff';
+import { parseAddedPyprojectDeps, requirementLineName } from '../parsers/pyproject';
 import type { RegistryClient } from '../parsers/registry-client';
 import { entropyScanner } from '../security/entropy';
 import { scanForSecrets } from '../security/secrets';
@@ -39,6 +41,12 @@ export interface EngineFile {
   status: string;
   /** Unified-diff patch of the file */
   patch: string;
+  /** Whole file at the head; lets package.json be parsed, and stands in for a withheld diff. */
+  content?: string;
+  /** Whole file at the merge base; null when the change adds it. */
+  baseContent?: string | null;
+  /** True when the host changed the file but sent no diff. */
+  omitted?: boolean;
 }
 
 export interface AnalyzePullRequestInput {
@@ -61,6 +69,8 @@ export interface AnalyzePullRequestResult {
   /** Findings hidden by a reviewed decision */
   suppressed: Array<{ finding: FindingInput; decision: Decision }>;
   qualityFindingsCount: number;
+  /** What could not be checked. Empty is the only state that means "clean". */
+  unchecked: string[];
   /** Set when the OSV query failed; analysis continues without CVE findings. */
   osvError?: string;
 }
@@ -75,13 +85,25 @@ const JS_FILE = /\.(ts|tsx|js|jsx)$/;
 
 const FIXTURE_PATH = /(^|\/)(tests?|__tests__|fixtures|test-fixtures|testdata)\//i;
 
-/**
- * `@scope/name` where the repository has a `name/package.json` is a workspace
- * package, not a registry lookup that failed.
- */
-function isWorkspaceImport(name: string, repoPaths: readonly string[]): boolean {
-  const local = /^@[^/]+\/(.+)$/.exec(name)?.[1];
-  return !!local && repoPaths.some((p) => p === `${local}/package.json` || p.endsWith(`/${local}/package.json`));
+/** Directory names that hold a package.json: `@scope/<name>` for one of these is a workspace package. */
+function workspaceNames(repoPaths: readonly string[]): Set<string> {
+  return new Set(
+    repoPaths.flatMap((p) => /(?:^|\/)([^/]+)\/package\.json$/.exec(p)?.[1] ?? [])
+  );
+}
+
+/** Wraps the registry so failed lookups are reported instead of passing as verified. */
+function trackLookups(registry: RegistryClient, failed: Set<string>): RegistryClient {
+  const note = <T extends { exists: boolean; verified: boolean }>(label: string, meta: T): T => {
+    if (!meta.exists && !meta.verified) {
+      failed.add(label);
+    }
+    return meta;
+  };
+  return {
+    getNpmPackage: async (name: string) => note(`npm ${name}`, await registry.getNpmPackage(name)),
+    getPypiPackage: async (name: string) => note(`PyPI ${name}`, await registry.getPypiPackage(name)),
+  } as RegistryClient;
 }
 
 /** Top-level package/module names imported across the changed source files. */
@@ -111,21 +133,7 @@ function collectImportedPackages(files: readonly EngineFile[], firstParty: Reado
 }
 
 function parseAddedRequirementsDeps(patch: string): string[] {
-  const names: string[] = [];
-  for (const row of patch.split(/\r?\n/)) {
-    if (!row.startsWith('+') || row.startsWith('+++')) {
-      continue;
-    }
-    const text = row.slice(1).trim();
-    if (!text || text.startsWith('#')) {
-      continue;
-    }
-    const base = text.split(/[ \t[<>=!]/)[0];
-    if (base) {
-      names.push(base);
-    }
-  }
-  return names;
+  return addedLinesWithNumbers(patch).flatMap(({ text }) => requirementLineName(text) ?? []);
 }
 
 function analyzeDependencyQualityForPr(
@@ -211,9 +219,36 @@ export async function analyzePullRequest(
   input: AnalyzePullRequestInput
 ): Promise<AnalyzePullRequestResult> {
   const config = input.config ?? DEFAULT_REPO_CONFIG;
-  const files = input.files.filter((f) => f.patch && f.status !== 'removed');
-  const npm = createNpmAnalyzer(input.registry, config);
-  const pypi = createPypiAnalyzer(input.registry);
+  const unchecked: string[] = [];
+  const all = input.files.map((f) => {
+    if (f.patch || f.status === 'removed') {
+      return f;
+    }
+    if (f.content !== undefined) {
+      return { ...f, patch: addedLinesPatch(f.content, f.baseContent) };
+    }
+    if (f.omitted) {
+      unchecked.push(`${f.filename}: the diff was too large to read`);
+    }
+    return f;
+  });
+  const files = all.filter((f) => f.patch && f.status !== 'removed');
+  // Dependency rules read parsed manifests where available; text rules keep the real diff.
+  const manifests = all
+    .filter((f) => f.status !== 'removed')
+    .map((f) => {
+      const parsed =
+        f.content !== undefined && isPackageJsonPath(f.filename)
+          ? packageJsonDependencyPatch(f.content, f.baseContent)
+          : null;
+      return parsed === null ? f : { ...f, patch: parsed };
+    })
+    .filter((f) => f.patch);
+  const failedLookups = new Set<string>();
+  const registry = trackLookups(input.registry, failedLookups);
+  const npm = createNpmAnalyzer(registry, config);
+  const pypi = createPypiAnalyzer(registry, config);
+  const workspaces = workspaceNames(input.repoPaths ?? []);
 
   const firstParty = collectFirstPartyPythonModules([
     ...(input.repoPaths ?? []),
@@ -228,7 +263,7 @@ export async function analyzePullRequest(
     findings.push(...analyzeCiConfig(patch, filename));
 
     if (isPackageJsonPath(filename)) {
-      findings.push(...(await npm.analyzePackageJson(patch, filename)).findings);
+      // handled below, from the parsed manifest
     } else if (isRequirementsTxtPath(filename)) {
       findings.push(...(await pypi.analyzeRequirementsTxt(patch, filename)).findings);
     } else if (isPyprojectTomlPath(filename)) {
@@ -236,7 +271,7 @@ export async function analyzePullRequest(
     } else if (JS_FILE.test(filename)) {
       for (const imp of extractTypeScriptImports(patch, filename)) {
         const name = extractPackageName(imp.source);
-        if (name && !isNodeBuiltin(name) && !isWorkspaceImport(name, input.repoPaths ?? [])) {
+        if (name && !isNodeBuiltin(name) && !workspaces.has(/^@[^/]+\/(.+)$/.exec(name)?.[1] ?? '')) {
           const finding = await npm.analyzeImportStatement(name, filename, imp.line, imp.source);
           if (finding) {
             findings.push(finding);
@@ -256,15 +291,27 @@ export async function analyzePullRequest(
     }
   }
 
+  for (const { filename, patch } of manifests) {
+    if (isPackageJsonPath(filename)) {
+      findings.push(...(await npm.analyzePackageJson(patch, filename)).findings);
+    }
+  }
+
   const importedPackages = collectImportedPackages(files, firstParty);
-  const quality = analyzeDependencyQualityForPr(files, importedPackages, config);
+  const quality = analyzeDependencyQualityForPr(manifests, importedPackages, config);
   findings.push(...quality);
-  findings.push(...analyzeLockfileDrift(input.files, input.repoPaths ?? []));
+  // Every changed file counts as "touched", including a lockfile whose diff was withheld.
+  const forDrift = input.files.map((f) => manifests.find((m) => m.filename === f.filename) ?? { ...f, patch: '' });
+  findings.push(...analyzeLockfileDrift(forDrift, input.repoPaths ?? []));
 
   let osvError: string | undefined;
   if (input.osv !== false && config.rules['vuln.osv'] !== 'off') {
     try {
-      findings.push(...(await checkVulnerabilities(collectManifestPackages(files), input.fetchImpl)));
+      findings.push(
+        ...(await checkVulnerabilities(collectManifestPackages(manifests), input.fetchImpl, () => {
+          osvError = 'some OSV requests failed';
+        }))
+      );
     } catch (error) {
       osvError = error instanceof Error ? error.message : String(error);
     }
@@ -281,7 +328,15 @@ export async function analyzePullRequest(
     input.decisions ?? []
   );
 
+  if (failedLookups.size > 0) {
+    unchecked.push(`registry lookup failed for ${[...failedLookups].slice(0, 10).join(', ')}`);
+  }
+  if (osvError) {
+    unchecked.push('known vulnerabilities: the OSV lookup was incomplete');
+  }
+
   return {
+    unchecked,
     findings: kept,
     suppressed,
     importedPackages,

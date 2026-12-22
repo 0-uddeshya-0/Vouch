@@ -20,6 +20,15 @@ export interface PyprojectDependency {
   line: number;
 }
 
+/** Project name declared by a requirements.txt line, or null for options, URLs, paths and comments. */
+export function requirementLineName(line: string): string | null {
+  const text = line.replace(/(^|\s)#.*$/, '').replace(/\s--?[a-z].*$/, '').replace(/\\$/, '').trim();
+  if (!text || text.startsWith('-') || /:\/\/|^[./]/.test(text)) {
+    return null;
+  }
+  return requirementName(text, false);
+}
+
 /** Keys whose array value lists PEP 508 requirement strings. */
 const DEP_ARRAY_KEYS = new Set(['dependencies', 'dev-dependencies', 'requires']);
 

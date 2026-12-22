@@ -1,5 +1,10 @@
 # How Vouch decides
 
+**Not checked is not clean.** If a diff is too large to read, a registry does not answer or an OSV request fails,
+the comment and check run say what was skipped, and the check is neutral rather than successful. A vulnerable
+version counts as high only when it is pinned exactly; a range such as `^1.6.0` is reported as advisory, because
+the installed version may already be patched (malicious-package advisories are never downgraded).
+
 Vouch is built around one question: *can I prove this, or am I guessing?* A reviewer's time is wasted by
 a confident wrong claim far more than by a missing one, so the engine separates the two.
 

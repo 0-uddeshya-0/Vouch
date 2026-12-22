@@ -118,7 +118,8 @@ export function collectComponents(root: string): Collected {
         if (depth < 6 && !SKIP_DIRS.has(entry.name)) walk(path, depth + 1);
         continue;
       }
-      const reader = entry.isFile() ? READERS[entry.name] : undefined;
+      const key = /^requirements[\w.-]*\.txt$/.test(entry.name) ? 'requirements.txt' : entry.name;
+      const reader = entry.isFile() ? READERS[key] : undefined;
       if (!reader) continue;
       const source = relative(root, path);
       try {

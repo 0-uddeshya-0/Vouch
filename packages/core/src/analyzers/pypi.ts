@@ -1,6 +1,7 @@
 import type { FindingInput } from '@vouch/types';
-import { extractAddedLinesFromPatch } from '../parsers/diff-lines';
-import { parseAddedPyprojectDeps } from '../parsers/pyproject';
+import { DEFAULT_REPO_CONFIG, shouldIgnorePackage, type RepoConfig } from '../config/repo-config';
+import { addedLinesWithNumbers } from '../parsers/diff-lines';
+import { parseAddedPyprojectDeps, requirementLineName } from '../parsers/pyproject';
 import { RegistryClient, defaultRegistryClient } from '../parsers/registry-client';
 
 export type PypiAnalyzer = {
@@ -13,22 +14,6 @@ export type PypiAnalyzer = {
     raw: string
   ): Promise<FindingInput | null>;
 };
-
-function parseRequirementsLines(patch: string): string[] {
-  const { syntheticSource } = extractAddedLinesFromPatch(patch);
-  const names: string[] = [];
-  for (const line of syntheticSource.split(/\n/)) {
-    const t = line.trim();
-    if (!t || t.startsWith('#') || t.startsWith('-')) {
-      continue;
-    }
-    const base = t.split(/[ \t[<>=!]/)[0];
-    if (base) {
-      names.push(base);
-    }
-  }
-  return names;
-}
 
 /**
  * Common Python imports whose PyPI distribution name differs from the module name.
@@ -103,25 +88,18 @@ function createAnalyzePyModule(registry: RegistryClient) {
   };
 }
 
-export function createPypiAnalyzer(registry: RegistryClient): PypiAnalyzer {
+export function createPypiAnalyzer(
+  registry: RegistryClient,
+  config: RepoConfig = DEFAULT_REPO_CONFIG
+): PypiAnalyzer {
   const analyzePyModule = createAnalyzePyModule(registry);
 
   return {
     async analyzeRequirementsTxt(patch: string, filePath: string): Promise<{ findings: FindingInput[] }> {
       const findings: FindingInput[] = [];
-      const reqs = parseRequirementsLines(patch);
-      let line = 0;
-      for (const row of patch.split(/\r?\n/)) {
-        line++;
-        if (!row.startsWith('+') || row.startsWith('+++')) {
-          continue;
-        }
-        const content = row.slice(1).trim();
-        if (!content || content.startsWith('#')) {
-          continue;
-        }
-        const name = content.split(/[ \t[<>=!]/)[0];
-        if (name && reqs.includes(name)) {
+      for (const { text, line } of addedLinesWithNumbers(patch)) {
+        const name = requirementLineName(text);
+        if (name && !shouldIgnorePackage(name, config)) {
           const f = await analyzePyModule(name, filePath, line, name, true);
           if (f) {
             findings.push(f);
@@ -134,6 +112,9 @@ export function createPypiAnalyzer(registry: RegistryClient): PypiAnalyzer {
     async analyzePyprojectToml(patch: string, filePath: string): Promise<{ findings: FindingInput[] }> {
       const findings: FindingInput[] = [];
       for (const dep of parseAddedPyprojectDeps(patch)) {
+        if (shouldIgnorePackage(dep.name, config)) {
+          continue;
+        }
         const f = await analyzePyModule(dep.name, filePath, dep.line, dep.name, true);
         if (f) {
           findings.push(f);
@@ -148,6 +129,9 @@ export function createPypiAnalyzer(registry: RegistryClient): PypiAnalyzer {
       line: number,
       raw: string
     ): Promise<FindingInput | null> {
+      if (shouldIgnorePackage(moduleName, config)) {
+        return null;
+      }
       return analyzePyModule(moduleName, filePath, line, raw, false);
     },
   };

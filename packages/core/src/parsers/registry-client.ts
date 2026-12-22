@@ -60,6 +60,9 @@ export interface RegistryClientOptions {
   cache?: RegistryCacheAdapter;
 }
 
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_BACKOFF_MS = 10_000;
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -89,7 +92,7 @@ async function fetchWithBackoff(
   let backoff = options.initialBackoffMs;
 
   while (true) {
-    const res = await fetch(url, init);
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (res.status !== 429 && res.status !== 503) {
       return res;
     }
@@ -98,7 +101,8 @@ async function fetchWithBackoff(
     }
     const ra = parseRetryAfterMs(res);
     const jitter = Math.floor(Math.random() * 120);
-    const waitMs = ra ?? backoff + jitter;
+    // A registry may ask for an hour; holding a worker that long stalls the queue.
+    const waitMs = Math.min(ra ?? backoff + jitter, MAX_BACKOFF_MS);
     registryClientLogger.warn('backoff', { url, status: res.status, attempt, waitMs });
     await sleep(waitMs);
     attempt++;

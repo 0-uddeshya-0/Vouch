@@ -8,8 +8,12 @@ export interface Component extends PackageRef {
 /** npm lockfile v2/v3 `packages` map -> components (root and workspace links skipped). */
 export function componentsFromPackageLock(json: string, source = 'package-lock.json'): Component[] {
   const lock = JSON.parse(json) as { packages?: Record<string, { version?: string; link?: boolean }> };
+  // lockfileVersion 1 has no "packages": reading it as empty would report it as checked and clean.
+  if (!lock.packages) {
+    throw new Error('lockfileVersion 1 is not supported; regenerate it with npm 7 or later');
+  }
   const out: Component[] = [];
-  for (const [path, meta] of Object.entries(lock.packages ?? {})) {
+  for (const [path, meta] of Object.entries(lock.packages)) {
     const idx = path.lastIndexOf('node_modules/');
     if (idx === -1 || !meta.version || meta.link) {
       continue;

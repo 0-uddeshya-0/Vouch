@@ -21,6 +21,10 @@ const decisionSchema = z
     /** Last day (UTC, YYYY-MM-DD) the decision applies */
     expires: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   })
+  .refine((d) => !d.ruleId.startsWith('secret.') || d.path !== undefined, {
+    // The matched text of a secret is the author's own line, so text alone could be copied to hide a new one.
+    message: 'a secret decision needs "path"',
+  })
   .refine((d) => d.path !== undefined || d.match !== undefined, {
     message: 'a decision needs "path" or "match"; use vouch.json "rules" to switch a whole rule off',
   });
@@ -43,6 +47,15 @@ export function parseDecisions(raw: string | null | undefined): { decisions: Dec
   }
 }
 
+/** A vulnerability is accepted for a package or an exact version, never for a prefix of one. */
+function matches(match: string, finding: FindingInput): boolean {
+  if (finding.ruleId === 'vuln.osv') {
+    const snippet = finding.codeSnippet ?? '';
+    return snippet === match || snippet.startsWith(`${match}@`);
+  }
+  return `${finding.title}\n${finding.codeSnippet ?? ''}`.includes(match);
+}
+
 function applies(decision: Decision, finding: FindingInput, today: string): boolean {
   if (decision.ruleId !== finding.ruleId) {
     return false;
@@ -58,7 +71,7 @@ function applies(decision: Decision, finding: FindingInput, today: string): bool
       return false;
     }
   }
-  if (decision.match && !`${finding.title}\n${finding.codeSnippet ?? ''}`.includes(decision.match)) {
+  if (decision.match && !matches(decision.match, finding)) {
     return false;
   }
   return true;

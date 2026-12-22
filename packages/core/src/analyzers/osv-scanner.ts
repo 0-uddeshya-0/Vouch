@@ -6,6 +6,8 @@ export interface PackageRef {
   name: string;
   version: string;
   ecosystem: 'npm' | 'PyPI' | 'Maven';
+  /** False when the manifest gives a range, so the installed version is unknown. Default true. */
+  pinned?: boolean;
   /** Line in the manifest that declares it, when known */
   line?: number;
 }
@@ -37,7 +39,7 @@ export function normalizeVersion(range: string): string | null {
     return null;
   }
 
-  const semverMatch = trimmed.match(/(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/);
+  const semverMatch = trimmed.match(/(\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)/);
   if (semverMatch) {
     return semverMatch[1];
   }
@@ -54,7 +56,8 @@ export function extractNpmPackagesFromPatch(patch: string, filePath = 'package.j
     if (!version) {
       continue;
     }
-    packages.push({ name, version, ecosystem: 'npm', line: newFileLineOfQuotedKey(patch, name) ?? undefined });
+    const pinned = /^=?\s*v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(versionRange.trim());
+    packages.push({ name, version, ...(!pinned && { pinned }), ecosystem: 'npm', line: newFileLineOfQuotedKey(patch, name) ?? undefined });
   }
 
   return packages;
@@ -68,7 +71,8 @@ export function extractPyPiPackagesFromRequirementsPatch(patch: string): Package
     if (!line || line.startsWith('#')) {
       continue;
     }
-    const match = line.match(/^([a-zA-Z0-9_.-]+)\s*(?:\[.*?\])?\s*(==|>=|<=|~=|!=)?\s*([\d.]+[\w.-]*)/);
+    const match = line.match(/^([a-zA-Z0-9_.-]+)\s*(?:\[.*?\])?\s*(===?|>=|<=|~=)\s*([\d.]+[\w.*-]*)/);
+    // `!=` names a version that is excluded, so it is deliberately not matched.
     if (!match) {
       continue;
     }
@@ -76,7 +80,8 @@ export function extractPyPiPackagesFromRequirementsPatch(patch: string): Package
     if (!version) {
       continue;
     }
-    packages.push({ name: match[1], version, ecosystem: 'PyPI', line: added.line });
+    const pinned = match[2].startsWith('==') && !match[3].includes('*');
+    packages.push({ name: match[1], version, ...(!pinned && { pinned }), ecosystem: 'PyPI', line: added.line });
   }
 
   return packages;
@@ -159,10 +164,16 @@ function toAggregatedOsvFinding(
 ): FindingInput {
   const known = vulns.map(mapOsvSeverity).filter((x): x is Severity => x !== null);
   // With no published severity at all, report it as medium (visible, never blocking) and say so.
-  const severity: Severity = known.length
+  const published: Severity = known.length
     ? known.reduce((max, x) => (SEVERITY_RANK[x] > SEVERITY_RANK[max] ? x : max))
     : 'medium';
-  const unrated = known.length ? '' : ' No severity is published for these advisories.';
+  // A range proves nothing about what gets installed: advisory only, unless the package itself is malicious.
+  const isMalicious = vulns.some((v) => v.id?.startsWith('MAL-'));
+  const capped = pkg.pinned === false && !isMalicious && SEVERITY_RANK[published] > SEVERITY_RANK.medium;
+  const severity: Severity = capped ? 'medium' : published;
+  const unrated =
+    (known.length ? '' : ' No severity is published for these advisories.') +
+    (capped ? ` Rated ${published} for ${pkg.version}, the lowest version the declared range allows; the installed version may be patched.` : '');
   const fix = fixedIn(pkg, vulns);
   const remedy = fix ? `Upgrade to ${fix} or later` : 'Upgrade to a patched version';
   const malicious = vulns.some((v) => v.id?.startsWith('MAL-'))
@@ -191,6 +202,7 @@ function toAggregatedOsvFinding(
 
 const OSV_VULN_URL = 'https://api.osv.dev/v1/vulns/';
 const DETAIL_CONCURRENCY = 8;
+const OSV_TIMEOUT_MS = 10_000;
 
 /**
  * The batch endpoint returns only advisory ids. Severity, CVE aliases and fixed
@@ -199,13 +211,16 @@ const DETAIL_CONCURRENCY = 8;
 async function withDetails(
   vulns: OsvVuln[],
   fetchImpl: typeof fetch,
-  cache: Map<string, Promise<OsvVuln | null>>
+  cache: Map<string, Promise<OsvVuln | null>>,
+  onIncomplete: () => void
 ): Promise<OsvVuln[]> {
   const load = async (id: string): Promise<OsvVuln | null> => {
     try {
-      const res = await fetchImpl(OSV_VULN_URL + encodeURIComponent(id));
+      const res = await fetchImpl(OSV_VULN_URL + encodeURIComponent(id), { signal: AbortSignal.timeout(OSV_TIMEOUT_MS) });
+      if (!res.ok) onIncomplete();
       return res.ok ? ((await res.json()) as OsvVuln) : null;
     } catch {
+      onIncomplete();
       return null;
     }
   };
@@ -230,7 +245,9 @@ async function withDetails(
 
 export async function checkVulnerabilities(
   packages: PackageRef[],
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  /** Called when any part of the lookup failed, so callers can say the result is partial. */
+  onIncomplete: () => void = () => {}
 ): Promise<FindingInput[]> {
   if (packages.length === 0) {
     return [];
@@ -243,6 +260,7 @@ export async function checkVulnerabilities(
     const batch = packages.slice(offset, offset + BATCH_SIZE);
     const response = await fetchImpl(OSV_BATCH_URL, {
       method: 'POST',
+      signal: AbortSignal.timeout(OSV_TIMEOUT_MS),
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         queries: batch.map((pkg) => ({
@@ -257,6 +275,7 @@ export async function checkVulnerabilities(
 
     if (!response.ok) {
       console.error(`[OSV] batch query failed: ${response.status}`);
+      onIncomplete();
       continue;
     }
 
@@ -264,7 +283,7 @@ export async function checkVulnerabilities(
 
     for (let index = 0; index < batch.length; index++) {
       const pkg = batch[index] as PackageRef & { filePath?: string };
-      const vulns = await withDetails(data.results[index]?.vulns ?? [], fetchImpl, details);
+      const vulns = await withDetails(data.results[index]?.vulns ?? [], fetchImpl, details, onIncomplete);
 
       if (vulns.length > 0) {
         findings.push(toAggregatedOsvFinding(pkg, vulns));
