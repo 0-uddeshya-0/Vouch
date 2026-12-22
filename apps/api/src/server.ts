@@ -6,17 +6,14 @@
 import { env } from '@vouch/config/env';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from './app';
+import { onShutdown } from './shutdown';
 
 let server: FastifyInstance | undefined;
 
-async function gracefulShutdown(signal: string): Promise<void> {
-  server?.log.info(`Received ${signal}. Starting graceful shutdown...`);
+onShutdown(async () => {
+  server?.log.info('Shutting down server...');
   await server?.close();
-  process.exit(0);
-}
-
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+});
 
 process.on('uncaughtException', (error) => {
   console.error('Uncaught exception', error);

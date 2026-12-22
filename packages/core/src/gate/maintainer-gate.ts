@@ -26,6 +26,8 @@ export interface GateInput {
   authorAssociation: string;
   findings: Array<Pick<FindingInput, 'type' | 'severity'> & { confidence?: number | null }>;
   config: RepoConfig;
+  /** What the analysis could not check (see the engine's `unchecked`). */
+  unchecked?: readonly string[];
 }
 
 export type GateItemStatus = 'pass' | 'fail' | 'warn';
@@ -219,6 +221,16 @@ export function evaluateMaintainerGate(input: GateInput): GateResult {
           detail: `${antiPatterns} advisory dependency finding${antiPatterns === 1 ? '' : 's'} (unused/redundant packages). Advisory — never blocks on its own.`,
         }
   );
+
+  // "Verified" and "none found" cannot be claimed for what was never looked at.
+  if (input.unchecked?.length) {
+    for (const item of items) {
+      if (item.status === 'pass' && (item.id === 'real-packages' || item.id === 'no-security-findings')) {
+        item.status = 'warn';
+        item.detail = `Nothing found in what could be checked. Not checked: ${input.unchecked.slice(0, 3).join('; ')}.`;
+      }
+    }
+  }
 
   const failedCount = items.filter((i) => i.status === 'fail').length;
   const passedCount = items.filter((i) => i.status === 'pass').length;

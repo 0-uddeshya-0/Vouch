@@ -60,17 +60,11 @@ function loadConfig(read: ReadFile): RepoConfig {
   return resolveRepoConfig(undefined);
 }
 
-/** fetch wrapper that remembers whether any OSV batch failed, so partial results are reported as such. */
-function trackedFetch(): { fetchImpl: typeof fetch; failures: () => number } {
-  let failed = 0;
-  const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
-    const res = await fetch(...args);
-    if (!res.ok) {
-      failed++;
-    }
-    return res;
-  }) as typeof fetch;
-  return { fetchImpl, failures: () => failed };
+/** A mistyped option must not silently disable the threshold. */
+function oneOf(flag: string, value: string | undefined, allowed: string[]): void {
+  if (!allowed.includes(value ?? '')) {
+    throw new Error(`${flag} must be one of ${allowed.join(', ')} (got "${value}")`);
+  }
 }
 
 /** Components under `dir`, or null (with the reason printed) when the result would be misleading. */
@@ -112,7 +106,8 @@ async function review(argv: string[]): Promise<number> {
   if (decisions.error) {
     console.error(`warning: ignoring invalid ${DECISIONS_PATH}: ${decisions.error}`);
   }
-  const osv = trackedFetch();
+  oneOf('--format', values.format, ['text', 'json', 'sarif']);
+  oneOf('--fail-on', values['fail-on'], ['blocking', 'never']);
   const result = await analyzePullRequest({
     files,
     repoPaths: repoPaths(cwd),
@@ -120,7 +115,6 @@ async function review(argv: string[]): Promise<number> {
     decisions: decisions.decisions,
     registry: new RegistryClient(),
     osv: !values['no-osv'],
-    fetchImpl: osv.fetchImpl,
   });
   const gate = config.gate === 'off'
     ? undefined
@@ -131,10 +125,11 @@ async function review(argv: string[]): Promise<number> {
         authorAssociation: 'NONE',
         findings: result.findings,
         config,
+        unchecked: result.unchecked,
       });
 
   if (values.format === 'json') {
-    console.log(JSON.stringify({ findings: result.findings, suppressed: result.suppressed, gate }, null, 2));
+    console.log(JSON.stringify({ findings: result.findings, suppressed: result.suppressed, unchecked: result.unchecked, gate }, null, 2));
   } else if (values.format === 'sarif') {
     console.log(JSON.stringify(toSarif(result.findings, VERSION), null, 2));
   } else {
@@ -143,8 +138,8 @@ async function review(argv: string[]): Promise<number> {
       console.log(`suppressed: ${finding.ruleId} ${finding.filePath}:${finding.lineStart} - ${decision.reason}`);
     }
   }
-  if (result.osvError || osv.failures() > 0) {
-    console.error('warning: OSV vulnerability lookup was incomplete; known-CVE coverage is partial for this run.');
+  for (const item of result.unchecked) {
+    console.error(`warning: not checked - ${item}`);
   }
   const blocking = result.findings.some((f) => isBlockingCandidate(f));
   return values['fail-on'] !== 'never' && blocking ? 1 : 0;
@@ -160,6 +155,8 @@ async function scan(argv: string[]): Promise<number> {
       'fail-on': { type: 'string', default: 'high' },
     },
   });
+  oneOf('--format', values.format, ['text', 'json', 'sarif']);
+  oneOf('--fail-on', values['fail-on'], ['low', 'medium', 'high', 'critical', 'never']);
   const dir = resolve(positionals[0] ?? '.');
   const found = load(dir);
   if (!found) {
@@ -169,8 +166,8 @@ async function scan(argv: string[]): Promise<number> {
   if (values.sbom) {
     writeFileSync(values.sbom, JSON.stringify(toCycloneDx(components, basename(dir), VERSION), null, 2));
   }
-  const osv = trackedFetch();
-  const findings = (await checkVulnerabilities(components, osv.fetchImpl)).map((f) => {
+  let incomplete = 0;
+  const findings = (await checkVulnerabilities(components, fetch, () => incomplete++)).map((f) => {
     // The shared scanner anchors to package.json; in scan mode point at the file the component came from.
     const hit = components.find((c) => f.title.endsWith(`in ${c.name}@${c.version}`));
     return hit ? { ...f, filePath: hit.source, lineStart: 1, lineEnd: 1 } : f;
@@ -183,8 +180,8 @@ async function scan(argv: string[]): Promise<number> {
     console.log(`${components.length} components from ${found.files.join(', ')} checked.`);
     console.log(renderText(findings));
   }
-  if (osv.failures() > 0) {
-    console.error(`error: ${osv.failures()} OSV request(s) failed; results are incomplete.`);
+  if (incomplete > 0) {
+    console.error(`error: ${incomplete} OSV request(s) failed; results are incomplete.`);
     return 2;
   }
   const threshold = values['fail-on'] as string;

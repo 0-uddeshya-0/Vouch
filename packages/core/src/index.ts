@@ -73,3 +73,5 @@ export {
 export type { RepoConfig, RepoConfigFile } from './config/repo-config';
 export { applyDecisions, parseDecisions, DECISIONS_PATH } from './config/decisions';
 export type { Decision } from './config/decisions';
+export { addedLinesPatch, packageJsonDependencyPatch } from './parsers/manifest-diff';
+export { isPackageJsonPath } from './engine/analyze-pull-request';

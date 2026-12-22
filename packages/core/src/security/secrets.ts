@@ -32,6 +32,12 @@ const PATTERNS: SecretPattern[] = [
     confidence: 0.9,
   },
   {
+    label: 'OpenAI API key',
+    regex: /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+    severity: 'critical',
+    confidence: 0.9,
+  },
+  {
     label: 'OpenAI-style API key',
     regex: /\bsk-[a-zA-Z0-9]{20,}\b/,
     severity: 'high',
@@ -106,6 +112,14 @@ function looksLikePlaceholder(content: string): boolean {
   return PLACEHOLDER_MARKERS.some((marker) => lower.includes(marker));
 }
 
+/** A PEM header alone inside quotes is code that looks for keys, not a key. */
+function isBareMarker(content: string, match: RegExpExecArray): boolean {
+  const quote = content[match.index - 1];
+  return (
+    match[0].startsWith('-----') && !!quote && '"\'`'.includes(quote) && content[match.index + match[0].length] === quote
+  );
+}
+
 /**
  * Pattern-based secret scan over added diff lines (the entropy scanner covers
  * generic high-entropy strings these prefixes miss).
@@ -113,11 +127,10 @@ function looksLikePlaceholder(content: string): boolean {
 export function scanForSecrets(patch: string, filePath: string): FindingInput[] {
   const findings: FindingInput[] = [];
   for (const { text: content, line } of addedLinesWithNumbers(patch)) {
-    if (looksLikePlaceholder(content)) {
-      continue;
-    }
     for (const { label, regex, severity, confidence } of PATTERNS) {
-      if (regex.test(content)) {
+      const match = regex.exec(content);
+      // Only the matched token can mark itself as a placeholder: a "// sample" comment must not mute a real key.
+      if (match && !looksLikePlaceholder(match[0]) && !isBareMarker(content, match)) {
         findings.push({
           ruleId: 'secret.format',
           type: 'security',

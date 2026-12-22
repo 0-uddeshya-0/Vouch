@@ -32,6 +32,10 @@ To accept one specific finding, record why in `.vouch/decisions.json`:
 }
 ```
 
+`secret.*` decisions need a `path`: the matched text is the line itself, so text alone could be copied to hide a
+new secret. For `vuln.osv`, `match` is a package name (`lodash`) or an exact version (`lodash@4.17.15`), never a
+prefix.
+
 | Field | Required | Meaning |
 |---|---|---|
 | `ruleId` | yes | the [rule](../reference/rules.md) being accepted |

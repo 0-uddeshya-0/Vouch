@@ -16,3 +16,4 @@ export { checkVulnerabilities } from './analyzers/osv-scanner';
 export type { PackageRef } from './analyzers/osv-scanner';
 export { applyDecisions, parseDecisions, DECISIONS_PATH } from './config/decisions';
 export type { Decision } from './config/decisions';
+export { addedLinesPatch, packageJsonDependencyPatch } from './parsers/manifest-diff';
